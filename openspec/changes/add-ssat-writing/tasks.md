@@ -23,7 +23,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-writing-route.test.ts tests/unit/prep-parent-insights-route.test.ts`
   - Scenarios: SCEN-WRITE-04, SCEN-WRITE-05, SCEN-WRITE-06, SCEN-WRITE-09, SCEN-WRITE-10, SCEN-WRITE-11, SCEN-WRITE-12, SCEN-WRITE-13, SCEN-WRITE-14, SCEN-WRITE-15, SCEN-WRITE-16, SCEN-WRITE-20, SCEN-SESS-13, SCEN-SESS-14
 
-- [ ] 4.1 T-04 Child writing UI and entry
+- [x] 4.1 T-04 Child writing UI and entry
   - Depends on: T-03
   - Write scope: `src/app/[locale]/(prep)/prep/writing/**`, `src/app/[locale]/(prep)/prep/page.tsx`, `src/components/prep/**`, `src/messages/zh.json`, `src/messages/en.json`, `tests/unit/prep-writing-ui.test.ts`
   - Entry: `src/app/[locale]/(prep)/prep/writing/page.tsx`

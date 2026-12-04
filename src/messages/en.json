@@ -580,6 +580,37 @@
       "sessionError": "Could not submit the listening drill. Please try again.",
       "backHome": "Back"
     },
+    "writing": {
+      "title": "SSAT Writing",
+      "subtitle": "A 25-minute timed essay with rubric feedback after you submit.",
+      "start": "Start writing drill",
+      "promptLabel": "Prompt",
+      "choosePrompt": "Choose a prompt",
+      "wordCount": "Words: {count}",
+      "essayLabel": "Essay",
+      "essayPlaceholder": "Write your essay here…",
+      "submit": "Submit essay",
+      "submitting": "Grading…",
+      "timeUp": "Time is up. You can finish writing and submit when ready.",
+      "loadError": "Could not load the writing drill. Please try again.",
+      "submitError": "Could not submit the essay. Please try again.",
+      "empty": "No writing prompts are available right now.",
+      "rubric": "Rubric feedback",
+      "rubricSubtitle": "This is practice feedback, not an SSAT exam score.",
+      "dimension": {
+        "ideas": "Ideas and development",
+        "organization": "Organization",
+        "language": "Language use",
+        "conventions": "Conventions"
+      },
+      "overall": "Overall",
+      "nextSteps": "Next steps",
+      "unavailable": "Grading is unavailable right now. Your essay is saved and you can retry grading later.",
+      "failed": "Grading did not complete. Your essay is saved and you can retry grading.",
+      "retry": "Retry grading",
+      "newEssay": "Write another",
+      "backHome": "Back"
+    },
     "vault": {
       "title": "Mistake Vault",
       "subtitle": "Review queue",

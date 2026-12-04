@@ -580,6 +580,37 @@
       "sessionError": "听力练习提交失败，请重试。",
       "backHome": "返回"
     },
+    "writing": {
+      "title": "SSAT 写作",
+      "subtitle": "25 分钟限时写作，提交后按评分标准给出反馈。",
+      "start": "开始写作练习",
+      "promptLabel": "题目",
+      "choosePrompt": "选择题目",
+      "wordCount": "词数：{count}",
+      "essayLabel": "作文",
+      "essayPlaceholder": "在这里写作…",
+      "submit": "提交作文",
+      "submitting": "评分中…",
+      "timeUp": "时间到，你可以写完后再提交。",
+      "loadError": "写作练习加载失败，请稍后重试。",
+      "submitError": "提交失败，请重试。",
+      "empty": "暂时没有可练习的写作题目。",
+      "rubric": "评分反馈",
+      "rubricSubtitle": "这是练习反馈，不是 SSAT 考试分数。",
+      "dimension": {
+        "ideas": "观点与展开",
+        "organization": "结构",
+        "language": "语言运用",
+        "conventions": "语法与书写规范"
+      },
+      "overall": "总体",
+      "nextSteps": "下一步改进",
+      "unavailable": "评分服务暂时不可用，作文已保存。你可以稍后重试评分。",
+      "failed": "评分没有成功完成，作文已保存。你可以重试评分。",
+      "retry": "重试评分",
+      "newEssay": "再写一篇",
+      "backHome": "返回"
+    },
     "vault": {
       "title": "错题本",
       "subtitle": "复习队列",
