@@ -127,6 +127,10 @@ export type Database = {
           password_hash: string
           pinyin_enabled: boolean | null
           points: number | null
+          prep_daily_minutes: number
+          prep_enabled: boolean
+          prep_tracks: string[]
+          prep_weekend_minutes: number | null
           reading_grade_level: number | null
           reading_level: string | null
           reading_level_en: string | null
@@ -152,6 +156,10 @@ export type Database = {
           password_hash: string
           pinyin_enabled?: boolean | null
           points?: number | null
+          prep_daily_minutes?: number
+          prep_enabled?: boolean
+          prep_tracks?: string[]
+          prep_weekend_minutes?: number | null
           reading_grade_level?: number | null
           reading_level?: string | null
           reading_level_en?: string | null
@@ -177,6 +185,10 @@ export type Database = {
           password_hash?: string
           pinyin_enabled?: boolean | null
           points?: number | null
+          prep_daily_minutes?: number
+          prep_enabled?: boolean
+          prep_tracks?: string[]
+          prep_weekend_minutes?: number | null
           reading_grade_level?: number | null
           reading_level?: string | null
           reading_level_en?: string | null
@@ -897,6 +909,284 @@ export type Database = {
           },
         ]
       }
+      prep_item_attempts: {
+        Row: {
+          action_state: string
+          child_id: string
+          created_at: string
+          domain: string
+          id: string
+          is_correct: boolean
+          item_ref_id: string
+          selected_answer: string | null
+          session_id: string
+          time_spent_ms: number
+        }
+        Insert: {
+          action_state?: string
+          child_id: string
+          created_at?: string
+          domain: string
+          id?: string
+          is_correct?: boolean
+          item_ref_id: string
+          selected_answer?: string | null
+          session_id: string
+          time_spent_ms?: number
+        }
+        Update: {
+          action_state?: string
+          child_id?: string
+          created_at?: string
+          domain?: string
+          id?: string
+          is_correct?: boolean
+          item_ref_id?: string
+          selected_answer?: string | null
+          session_id?: string
+          time_spent_ms?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_item_attempts_child_id_fkey"
+            columns: ["child_id"]
+            isOneToOne: false
+            referencedRelation: "children"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "prep_item_attempts_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "prep_sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      prep_mistakes: {
+        Row: {
+          child_id: string
+          created_at: string
+          custom_snapshot: Json | null
+          domain: string
+          id: string
+          item_ref_id: string | null
+          next_review_at: string
+          review_streak: number
+          root_cause: string
+          source: string
+          status: string
+        }
+        Insert: {
+          child_id: string
+          created_at?: string
+          custom_snapshot?: Json | null
+          domain: string
+          id?: string
+          item_ref_id?: string | null
+          next_review_at?: string
+          review_streak?: number
+          root_cause?: string
+          source?: string
+          status?: string
+        }
+        Update: {
+          child_id?: string
+          created_at?: string
+          custom_snapshot?: Json | null
+          domain?: string
+          id?: string
+          item_ref_id?: string | null
+          next_review_at?: string
+          review_streak?: number
+          root_cause?: string
+          source?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_mistakes_child_id_fkey"
+            columns: ["child_id"]
+            isOneToOne: false
+            referencedRelation: "children"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      prep_sessions: {
+        Row: {
+          check_in_id: string | null
+          checkin_status: string | null
+          child_id: string
+          completed_at: string | null
+          duration_seconds: number | null
+          id: string
+          items_completed: number
+          prep_track: string
+          session_mode: string
+          started_at: string
+        }
+        Insert: {
+          check_in_id?: string | null
+          checkin_status?: string | null
+          child_id: string
+          completed_at?: string | null
+          duration_seconds?: number | null
+          id?: string
+          items_completed?: number
+          prep_track: string
+          session_mode: string
+          started_at?: string
+        }
+        Update: {
+          check_in_id?: string | null
+          checkin_status?: string | null
+          child_id?: string
+          completed_at?: string | null
+          duration_seconds?: number | null
+          id?: string
+          items_completed?: number
+          prep_track?: string
+          session_mode?: string
+          started_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_sessions_check_in_id_fkey"
+            columns: ["check_in_id"]
+            isOneToOne: false
+            referencedRelation: "check_ins"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "prep_sessions_child_id_fkey"
+            columns: ["child_id"]
+            isOneToOne: false
+            referencedRelation: "children"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      prep_vocab_cards: {
+        Row: {
+          antonyms: string[]
+          child_id: string
+          context_sentence: string | null
+          created_at: string
+          definition_en: string | null
+          definition_zh: string | null
+          id: string
+          language: string
+          phonetic: string | null
+          roots_affixes: Json | null
+          source_article_id: string | null
+          srs_state: Json
+          synonyms: string[]
+          vocab_tier: string
+          word: string
+        }
+        Insert: {
+          antonyms?: string[]
+          child_id: string
+          context_sentence?: string | null
+          created_at?: string
+          definition_en?: string | null
+          definition_zh?: string | null
+          id?: string
+          language?: string
+          phonetic?: string | null
+          roots_affixes?: Json | null
+          source_article_id?: string | null
+          srs_state?: Json
+          synonyms?: string[]
+          vocab_tier?: string
+          word: string
+        }
+        Update: {
+          antonyms?: string[]
+          child_id?: string
+          context_sentence?: string | null
+          created_at?: string
+          definition_en?: string | null
+          definition_zh?: string | null
+          id?: string
+          language?: string
+          phonetic?: string | null
+          roots_affixes?: Json | null
+          source_article_id?: string | null
+          srs_state?: Json
+          synonyms?: string[]
+          vocab_tier?: string
+          word?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_vocab_cards_child_id_fkey"
+            columns: ["child_id"]
+            isOneToOne: false
+            referencedRelation: "children"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "prep_vocab_cards_source_article_id_fkey"
+            columns: ["source_article_id"]
+            isOneToOne: false
+            referencedRelation: "reading_articles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      prep_verbal_items: {
+        Row: {
+          bridge_sentence: string | null
+          bridge_type: string | null
+          correct_answer: string
+          created_at: string
+          difficulty_level: string
+          explanation: string | null
+          id: string
+          item_type: string
+          options: Json
+          parent_id: string | null
+          source_type: string
+          status: string
+          stem: string
+          vocab_tier: string
+        }
+        Insert: {
+          bridge_sentence?: string | null
+          bridge_type?: string | null
+          correct_answer: string
+          created_at?: string
+          difficulty_level: string
+          explanation?: string | null
+          id?: string
+          item_type: string
+          options: Json
+          parent_id?: string | null
+          source_type: string
+          status?: string
+          stem: string
+          vocab_tier?: string
+        }
+        Update: {
+          bridge_sentence?: string | null
+          bridge_type?: string | null
+          correct_answer?: string
+          created_at?: string
+          difficulty_level?: string
+          explanation?: string | null
+          id?: string
+          item_type?: string
+          options?: Json
+          parent_id?: string | null
+          source_type?: string
+          status?: string
+          stem?: string
+          vocab_tier?: string
+        }
+        Relationships: []
+      }
       reading_article_illustrations: {
         Row: {
           article_id: string
@@ -962,6 +1252,7 @@ export type Database = {
           language: string | null
           pack_id: string | null
           pack_order: number | null
+          passage_profile: string
           pinyin_content: string | null
           quality_issues: Json | null
           raz_level: string | null
@@ -972,6 +1263,7 @@ export type Database = {
           summary: string | null
           title: string
           topic_key: string
+          vocab_tier_focus: string | null
           word_count: number | null
         }
         Insert: {
@@ -997,6 +1289,7 @@ export type Database = {
           language?: string | null
           pack_id?: string | null
           pack_order?: number | null
+          passage_profile?: string
           pinyin_content?: string | null
           quality_issues?: Json | null
           raz_level?: string | null
@@ -1007,6 +1300,7 @@ export type Database = {
           summary?: string | null
           title: string
           topic_key: string
+          vocab_tier_focus?: string | null
           word_count?: number | null
         }
         Update: {
@@ -1032,6 +1326,7 @@ export type Database = {
           language?: string | null
           pack_id?: string | null
           pack_order?: number | null
+          passage_profile?: string
           pinyin_content?: string | null
           quality_issues?: Json | null
           raz_level?: string | null
@@ -1042,6 +1337,7 @@ export type Database = {
           summary?: string | null
           title?: string
           topic_key?: string
+          vocab_tier_focus?: string | null
           word_count?: number | null
         }
         Relationships: []
@@ -1115,6 +1411,7 @@ export type Database = {
           correct_answer: string
           created_at: string | null
           difficulty: number | null
+          evidence_span: Json | null
           explanation: string | null
           hint: string | null
           id: string
@@ -1128,6 +1425,7 @@ export type Database = {
           correct_answer: string
           created_at?: string | null
           difficulty?: number | null
+          evidence_span?: Json | null
           explanation?: string | null
           hint?: string | null
           id?: string
@@ -1141,6 +1439,7 @@ export type Database = {
           correct_answer?: string
           created_at?: string | null
           difficulty?: number | null
+          evidence_span?: Json | null
           explanation?: string | null
           hint?: string | null
           id?: string
@@ -1566,6 +1865,16 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      complete_prep_session: {
+        Args: {
+          p_session_id: string
+          p_child_id: string
+          p_duration_seconds: number
+          p_answers: Json
+          p_vocab_updates: Json
+        }
+        Returns: Json
+      }
       get_child_by_name: {
         Args: { name_param: string }
         Returns: {
@@ -1599,6 +1908,22 @@ export type Database = {
       increment_minimax_quota: {
         Args: { p_date: string; p_limit: number }
         Returns: boolean
+      }
+      prep_import_mistakes: {
+        Args: { p_child_id: string; p_items: Json; p_source: string }
+        Returns: Json
+      }
+      prep_reclassify_mistake: {
+        Args: { p_mistake_id: string; p_root_cause: string; p_status: string }
+        Returns: Json
+      }
+      prep_save_vocab_card: {
+        Args: { p_child_id: string; p_word: string; p_payload: Json }
+        Returns: Json
+      }
+      prep_start_session: {
+        Args: { p_child_id: string; p_session_mode: string; p_prep_track: string }
+        Returns: Json
       }
     }
     Enums: {

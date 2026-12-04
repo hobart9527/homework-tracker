@@ -5,7 +5,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 1. t1-prep-schema-and-rls (DB, Security & Shared Contract)
 
-- [ ] PREP-1: t1-prep-schema-and-rls — additive migrations, RLS, protected columns, idempotent completion RPC, shared protocol skeleton
+- [x] PREP-1: t1-prep-schema-and-rls — additive migrations, RLS, protected columns, idempotent completion RPC, shared protocol skeleton
+  - Done: source=3d86c82 review=worker
   - Depends on: none
   - Write scope: supabase/migrations/071_prep_studio_core_tables.sql, supabase/migrations/072_reading_exam_profiles.sql, supabase/migrations/073_prep_session_completion.sql, src/lib/supabase/types.ts, src/lib/prep/contracts.ts, tests/unit/prep-schema.test.ts, tests/unit/prep-rls-policies.test.ts, tests/unit/prep-contracts.test.ts, tests/integration/prep-rls.test.ts
   - Entry: supabase/migrations/071_prep_studio_core_tables.sql
