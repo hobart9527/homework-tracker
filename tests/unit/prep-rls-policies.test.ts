@@ -21,10 +21,12 @@ const readMigration = (file: string) => readFileSync(resolve(migrationsDir, file
 const core = readMigration("071_prep_studio_core_tables.sql");
 const profiles = readMigration("072_reading_exam_profiles.sql");
 const completion = readMigration("073_prep_session_completion.sql");
+const quantitative = readMigration("074_quantitative_studio.sql");
 const prepMigrations = [
   ["071", core],
   ["072", profiles],
   ["073", completion],
+  ["074", quantitative],
 ] as const;
 
 const CHILD_OWNED_TABLES = ["prep_vocab_cards", "prep_sessions", "prep_item_attempts", "prep_mistakes"];
@@ -517,5 +519,83 @@ describe("Migrations are re-runnable", () => {
     // A key is a quoted word followed by a comma or the closing parenthesis.
     const keys = [...body.slice(body.lastIndexOf("jsonb_build_object(")).matchAll(/'(\w+)'\s*[,)]/g)].map((match) => match[1]);
     expect(keys).toEqual(["status", "sessionId", "rawScore", "netScore", "correct", "incorrect", "skipped", "attempts", "vocabApplied"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 074: quantitative items and grading (SCEN-QS-05, QS-07, QS-13)
+// ---------------------------------------------------------------------------
+
+describe("Quantitative items are curriculum with protected keys (074)", () => {
+  const policies = parsePolicies(quantitative).filter(
+    (policy) => policy.table === "prep_quantitative_items"
+  );
+
+  it("enables RLS and exposes only published rows to authenticated callers", () => {
+    expect(quantitative).toContain(
+      "ALTER TABLE public.prep_quantitative_items ENABLE ROW LEVEL SECURITY;"
+    );
+    expect(policies.map((policy) => [policy.command, policy.name.split(" ")[0]])).toEqual([
+      ["SELECT", "Authenticated"],
+      ["ALL", "Service"],
+    ]);
+    const published = policies.find((policy) => policy.command === "SELECT");
+    expect(published?.using).toBe("status = 'published'");
+    expect(published?.guarded).toBe(true);
+    expect(unconditionalPolicies(quantitative)).toEqual([]);
+  });
+
+  it("grants safe columns only, with no client write path", () => {
+    const grants = grantsOn(quantitative, "TABLE public.prep_quantitative_items");
+    expect(grants).toEqual([
+      "REVOKE ALL ON TABLE public.prep_quantitative_items FROM PUBLIC, anon, authenticated;",
+      "GRANT SELECT (id, template_id, domain, difficulty, stem, options, trap_types, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;",
+    ]);
+    const selectGrant = grants.find((line) => line.startsWith("GRANT SELECT")) ?? "";
+    expect(selectGrant).not.toContain("correct_answer");
+    expect(selectGrant).not.toContain("explanation");
+    expect(selectGrant).not.toMatch(/^GRANT SELECT ON/);
+    // SCEN-QS-07: no INSERT / UPDATE / DELETE grant exists for any client role.
+    expect(grants.some((line) => /^GRANT (INSERT|UPDATE|DELETE)/.test(line))).toBe(false);
+  });
+
+  it("keeps anon out of the quantitative table", () => {
+    expect(quantitative).toContain(
+      "REVOKE ALL ON TABLE public.prep_quantitative_items FROM PUBLIC, anon, authenticated;"
+    );
+    const anonGrants = [...stripSqlComments(quantitative).matchAll(/^GRANT .*\bTO\b.*\banon\b.*$/gm)].map(
+      (match) => match[0]
+    );
+    expect(anonGrants).toEqual([]);
+  });
+
+  it("accepts the quantitative attempt and mistake domains", () => {
+    for (const table of ["prep_item_attempts", "prep_mistakes"]) {
+      expect(quantitative).toContain(
+        `ALTER TABLE public.${table}\n  DROP CONSTRAINT IF EXISTS ${table}_domain_check;`
+      );
+      expect(quantitative).toContain(
+        `CHECK (domain IN ('verbal_synonym', 'verbal_analogy', 'reading', 'quantitative'));`
+      );
+    }
+  });
+
+  it("grades quantitative from the stored published item key (SCEN-QS-13)", () => {
+    const { body, flags } = parseRoutine(quantitative, "complete_prep_session");
+    expect(flags).toBe(
+      "returns jsonb language plpgsql security definer set search_path = public"
+    );
+    expect(body).toContain("'reading', 'quantitative'");
+    expect(body).toContain("FROM public.prep_quantitative_items i");
+    expect(body).toContain("i.status = 'published'");
+    expect(body).toContain("i.correct_answer INTO v_key");
+    expect(body).toContain("i.explanation FROM public.prep_quantitative_items");
+    expect(body).toContain("v_selected = v_key");
+    // A missing, unpublished, or wrong-domain reference raises before writing.
+    expect(body).toContain("PREP_ITEM_NOT_FOUND");
+  });
+
+  it("keeps the quantitative item table re-runnable and additive", () => {
+    expect(nonIdempotentStatements(quantitative)).toEqual([]);
   });
 });

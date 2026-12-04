@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * Database probes for the Prep Studio schema (migrations 071-073).
+ * Database probes for the Prep Studio schema (migrations 071-074).
  *
  * These are the behavioral oracle for row-level security, the protected-column
  * trigger and the Prep RPCs. Static assertions on migration text cannot prove
@@ -15,7 +15,7 @@
  *     file (001-070) that fails there is reported as DEGRADED and skipped;
  *     the run only continues when everything the Prep probes depend on exists.
  *   - A database that already has migrations 001-070. The harness applies only
- *     071-073 and never re-runs the base chain (065 deletes check-in rows).
+ *     071-074 and never re-runs the base chain (065 deletes check-in rows).
  *
  * Each probe runs as one principal. A principal is a real role (`SET LOCAL
  * ROLE`) plus the JWT claim settings that auth.uid() and auth.role() read, all
@@ -93,6 +93,13 @@ gated("Prep RLS database probes", () => {
   const ITEM_PARENT_A_NEW = id("0000000000e6");
   const ITEM_GLOBAL_ARCHIVED = id("0000000000e7");
 
+  const QUANT_ARITHMETIC = id("0000000000e8");
+  const QUANT_GEOMETRY = id("0000000000e9");
+  const QUANT_ALGEBRA = id("0000000000ea");
+  const QUANT_DRAFT = id("0000000000eb");
+  const QUANT_ARCHIVED = id("0000000000ec");
+  const QUANT_ITEMS = [QUANT_ARITHMETIC, QUANT_GEOMETRY, QUANT_ALGEBRA, QUANT_DRAFT, QUANT_ARCHIVED];
+
   const MISTAKE_A1 = id("0000000000f1");
   const MISTAKE_B1 = id("0000000000f2");
   const MASTERED_ID = id("0000000000f3");
@@ -101,6 +108,7 @@ gated("Prep RLS database probes", () => {
     "071_prep_studio_core_tables.sql",
     "072_reading_exam_profiles.sql",
     "073_prep_session_completion.sql",
+    "074_quantitative_studio.sql",
   ];
   const migrationsDir = resolve(process.cwd(), "supabase/migrations");
 
@@ -368,6 +376,7 @@ gated("Prep RLS database probes", () => {
       await sql("DELETE FROM public.prep_verbal_items WHERE id = ANY($1::uuid[])", [
         [ITEM_GLOBAL_SYNONYM, ITEM_GLOBAL_ANALOGY, ITEM_GLOBAL_DRAFT, ITEM_HOME_A, ITEM_HOME_B, ITEM_PARENT_A_NEW],
       ]);
+      await sql("DELETE FROM public.prep_quantitative_items WHERE id = ANY($1::uuid[])", [QUANT_ITEMS]);
       await sql("DELETE FROM public.reading_articles WHERE id = $1::uuid", [ARTICLE]);
       await sql("DELETE FROM auth.users WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
 
@@ -427,6 +436,22 @@ gated("Prep RLS database probes", () => {
         );
       }
 
+      const quantitativeItems = [
+        [QUANT_ARITHMETIC, "arith-percent-increase", 101, "arithmetic", "published", "90", "Increase 75 by 20%: 75 + 15 = 90."],
+        [QUANT_GEOMETRY, "geo-rectangle-area", 102, "geometry", "published", "24", "Area is length × width = 6 × 4 = 24."],
+        [QUANT_ALGEBRA, "alg-linear-solve", 103, "algebra", "published", "7", "3x + 4 = 25, so x = 7."],
+        [QUANT_DRAFT, "arith-percent-increase", 104, "arithmetic", "draft", "60", "Draft explanation."],
+        [QUANT_ARCHIVED, "geo-rectangle-area", 105, "geometry", "archived", "25", "Archived explanation."],
+      ] as const;
+      for (const [item, template, seed, domain, status, key, explanation] of quantitativeItems) {
+        await sql(
+          "INSERT INTO public.prep_quantitative_items " +
+            "(id, template_id, seed, domain, difficulty, stem, options, correct_answer, explanation, trap_types, status) " +
+            "VALUES ($1::uuid, $2, $3, $4, 'ssat_middle', 'Probe quantitative stem', '[\"90\", \"60\", \"15\", \"62.5\"]'::jsonb, $5, $6, '[]'::jsonb, $7)",
+          [item, template, seed, domain, key, explanation, status]
+        );
+      }
+
       for (const [mistake, child] of [[MISTAKE_A1, CHILD_A1], [MISTAKE_B1, CHILD_B1]] as const) {
         await sql(
           "INSERT INTO public.prep_mistakes (id, child_id, domain, item_ref_id) VALUES ($1::uuid, $2::uuid, 'reading', $3::uuid)",
@@ -447,6 +472,7 @@ gated("Prep RLS database probes", () => {
         await sql("DELETE FROM public.prep_verbal_items WHERE id = ANY($1::uuid[])", [
           [ITEM_GLOBAL_SYNONYM, ITEM_GLOBAL_ANALOGY, ITEM_GLOBAL_DRAFT, ITEM_GLOBAL_ARCHIVED],
         ]);
+        await sql("DELETE FROM public.prep_quantitative_items WHERE id = ANY($1::uuid[])", [QUANT_ITEMS]);
         await sql("DELETE FROM public.reading_articles WHERE id = ANY($1::uuid[])", [[ARTICLE, DRAFT_ARTICLE]]);
         await sql("DELETE FROM auth.users WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
       });
@@ -493,7 +519,7 @@ gated("Prep RLS database probes", () => {
 
   const sorted = (rows: Row[], column = "id") => rows.map((row) => row[column]).sort();
 
-  /** Fingerprint of the schema objects 071-073 create, to compare across a re-apply. */
+  /** Fingerprint of the schema objects 071-074 create, to compare across a re-apply. */
   async function schemaFingerprint(): Promise<string[]> {
     return asAdmin(async (sql) => {
       const policies = await sql(
@@ -545,7 +571,7 @@ gated("Prep RLS database probes", () => {
       for (const failure of await applyMigrationFiles(baseMigrationFiles(), { tolerateFailures: true })) {
         process.stderr.write(
           `[prep-rls] DEGRADED bootstrap: base migration ${failure.file} failed on this empty database and was skipped ` +
-            `(outside 071-073): ${failure.message}\n`
+            `(outside 071-074): ${failure.message}\n`
         );
       }
       await assertBasePrerequisites();
@@ -1229,6 +1255,138 @@ gated("Prep RLS database probes", () => {
     expect(keys.rows[0].count).toBeGreaterThan(0);
   });
 
+  // ---------------------------------------------------------------------
+  // Quantitative curriculum (SCEN-QS-05, QS-07, QS-11, QS-13)
+  // ---------------------------------------------------------------------
+
+  const PUBLISHED_QUANTITATIVE = [QUANT_ARITHMETIC, QUANT_GEOMETRY, QUANT_ALGEBRA];
+
+  it("SCEN-QS-05: quantitative answer keys and explanations stay unreadable to every client", async () => {
+    for (const reader of ["childA1", "parentA"] as const) {
+      for (const columns of ["correct_answer", "explanation", "id, correct_answer", "*"]) {
+        const denied = await withPrincipal(reader, (_sql, probe) =>
+          probe(`SELECT ${columns} FROM public.prep_quantitative_items`)
+        );
+        expect(denied.error?.code, `${reader} SELECT ${columns}`).toBe("42501");
+      }
+    }
+    // Control: the safe projection works, and only published rows are visible.
+    for (const reader of ["childA1", "parentA"] as const) {
+      const visible = await withPrincipal(reader, (sql) =>
+        sql("SELECT id FROM public.prep_quantitative_items ORDER BY id")
+      );
+      expect(sorted(visible.rows), reader).toEqual([...PUBLISHED_QUANTITATIVE].sort());
+    }
+    const safe = await withPrincipal("childA1", (sql) =>
+      sql(
+        "SELECT id, template_id, domain, difficulty, stem, options, trap_types, status, created_at " +
+          "FROM public.prep_quantitative_items"
+      )
+    );
+    expect(safe.rows).toHaveLength(PUBLISHED_QUANTITATIVE.length);
+    // The keys really are stored, so the denials above come from the grants.
+    const keys = await withPrincipal("service", (sql) =>
+      sql("SELECT count(*)::int AS count FROM public.prep_quantitative_items WHERE correct_answer IS NOT NULL")
+    );
+    expect(keys.rows[0].count).toBe(QUANT_ITEMS.length);
+    const anon = await withPrincipal("anon", (_sql, probe) => probe("SELECT id FROM public.prep_quantitative_items"));
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-QS-07: no client role can write quantitative items", async () => {
+    for (const principal of ["childA1", "parentA", "anon"] as const) {
+      const insert = await withPrincipal(principal, (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_quantitative_items " +
+            "(template_id, seed, domain, difficulty, stem, options, correct_answer, explanation) " +
+            "VALUES ('arith-percent-increase', 999, 'arithmetic', 'ssat_middle', 'forged', '[]'::jsonb, '1', 'forged')"
+        )
+      );
+      expect(insert.error?.code, `${principal} INSERT`).toBe("42501");
+      const update = await withPrincipal(principal, (_sql, probe) =>
+        probe("UPDATE public.prep_quantitative_items SET stem = 'changed'")
+      );
+      expect(update.error?.code, `${principal} UPDATE`).toBe("42501");
+      const remove = await withPrincipal(principal, (_sql, probe) =>
+        probe("DELETE FROM public.prep_quantitative_items")
+      );
+      expect(remove.error?.code, `${principal} DELETE`).toBe("42501");
+    }
+    const stored = await asAdmin(async (sql) => sql("SELECT count(*)::int AS count FROM public.prep_quantitative_items"));
+    expect(stored.rows[0].count).toBe(QUANT_ITEMS.length);
+  });
+
+  it("SCEN-QS-11: quantitative completion grades correct, flagged and skipped answers and captures mistakes", async () => {
+    const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+    const answers = [
+      answer(QUANT_ARITHMETIC, "quantitative", "90"),
+      answer(QUANT_GEOMETRY, "quantitative", "99", "flagged_guess"),
+      answer(QUANT_ALGEBRA, "quantitative", null, "skipped"),
+    ];
+    const completed = await complete(sessionId, CHILD_A1, answers);
+    expect(completed.error).toBeNull();
+    expect(completed.rows[0].result).toMatchObject({
+      status: "completed",
+      sessionId,
+      rawScore: 1,
+      netScore: 0.75,
+      correct: 1,
+      incorrect: 1,
+      skipped: 1,
+      attempts: 3,
+    });
+    expect(completed.rows[0].result.items).toEqual([
+      { itemRefId: QUANT_ARITHMETIC, domain: "quantitative", isCorrect: true, actionState: "answered", explanation: "Increase 75 by 20%: 75 + 15 = 90." },
+      { itemRefId: QUANT_GEOMETRY, domain: "quantitative", isCorrect: false, actionState: "flagged_guess", explanation: "Area is length × width = 6 × 4 = 24." },
+      { itemRefId: QUANT_ALGEBRA, domain: "quantitative", isCorrect: false, actionState: "skipped", explanation: "3x + 4 = 25, so x = 7." },
+    ]);
+
+    const stored = await asAdmin(async (sql) => {
+      const session = await sql(
+        "SELECT completed_at IS NOT NULL AS completed, items_completed FROM public.prep_sessions WHERE id = $1::uuid",
+        [sessionId]
+      );
+      const attempts = await sql(
+        "SELECT item_ref_id, selected_answer, is_correct, action_state FROM public.prep_item_attempts WHERE session_id = $1::uuid ORDER BY item_ref_id",
+        [sessionId]
+      );
+      const mistakes = await sql(
+        "SELECT item_ref_id, status FROM public.prep_mistakes WHERE child_id = $1::uuid AND item_ref_id = ANY($2::uuid[]) ORDER BY item_ref_id",
+        [CHILD_A1, [QUANT_ARITHMETIC, QUANT_GEOMETRY, QUANT_ALGEBRA]]
+      );
+      return { session: session.rows[0], attempts: attempts.rows, mistakes: mistakes.rows };
+    });
+    // items_completed counts answered items; a Skip is stored but not completed.
+    expect(stored.session).toEqual({ completed: true, items_completed: 2 });
+    expect(stored.attempts).toEqual([
+      { item_ref_id: QUANT_ARITHMETIC, selected_answer: "90", is_correct: true, action_state: "answered" },
+      { item_ref_id: QUANT_GEOMETRY, selected_answer: "99", is_correct: false, action_state: "flagged_guess" },
+      { item_ref_id: QUANT_ALGEBRA, selected_answer: null, is_correct: false, action_state: "skipped" },
+    ]);
+    expect(stored.mistakes.map((row) => row.item_ref_id).sort()).toEqual([QUANT_GEOMETRY, QUANT_ALGEBRA].sort());
+    for (const mistake of stored.mistakes) expect(mistake.status).toBe("active");
+  });
+
+  it("SCEN-QS-13: unpublished and wrong-domain items are rejected without completing the session", async () => {
+    const cases = [
+      [QUANT_DRAFT, "quantitative", "60", "draft"],
+      [QUANT_ARCHIVED, "quantitative", "25", "archived"],
+      [QUANT_ARITHMETIC, "verbal_synonym", "90", "quantitative item under a verbal domain"],
+      [ITEM_GLOBAL_SYNONYM, "quantitative", "brave", "verbal item under quantitative"],
+    ] as const;
+    for (const [item, domain, selected, label] of cases) {
+      const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+      const rejected = await complete(sessionId, CHILD_A1, [answer(item, domain, selected)]);
+      expect(rejected.error?.message, label).toContain("PREP_ITEM_NOT_FOUND");
+      const stored = await asAdmin(async (sql) => {
+        const session = await sql("SELECT completed_at FROM public.prep_sessions WHERE id = $1::uuid", [sessionId]);
+        const attempts = await sql("SELECT count(*)::int AS count FROM public.prep_item_attempts WHERE session_id = $1::uuid", [sessionId]);
+        return { completed_at: session.rows[0].completed_at, attempts: attempts.rows[0].count };
+      });
+      expect(stored, label).toEqual({ completed_at: null, attempts: 0 });
+    }
+  });
+
   it("a parent manages only the private items they own and cannot touch global or foreign items", async () => {
     const inserted = await withPrincipal("parentA", (sql) =>
       sql(
@@ -1279,7 +1437,9 @@ gated("Prep RLS database probes", () => {
       return { cards: cards.rows[0], mistakes: mistakes.rows[0], items: items.rows[0] };
     });
     expect(all.cards).toEqual({ count: 5 });
-    expect(all.mistakes).toEqual({ count: 8 });
+    // 8 from the verbal, reading and SRS probes plus 2 from the quantitative
+    // completion probe (a wrong flagged guess and a Skip).
+    expect(all.mistakes).toEqual({ count: 10 });
     expect(all.items).toEqual({ count: 1 });
   });
 
@@ -1377,10 +1537,11 @@ gated("Prep RLS database probes", () => {
   // Idempotency
   // ---------------------------------------------------------------------
 
-  it("071-073 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
+  it("071-074 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
     const before = await schemaFingerprint();
-    // 15 Prep policies (3 per table) plus the 4 existing policies on children.
-    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(19);
+    // 15 Prep policies (3 per child-owned/verbal table), 2 on quantitative items,
+    // plus the 4 existing policies on children.
+    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(21);
     expect(before.filter((line) => line.startsWith("function ")).length).toBe(6);
     expect(before.filter((line) => line.startsWith("trigger "))).toEqual([
       expect.stringContaining("trg_children_prep_config_parent_only"),

@@ -23,7 +23,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   Verify with: `npx vitest run tests/unit/prep-quantitative-ui.test.ts`
   Scenarios: SCEN-QS-17, SCEN-QS-18, SCEN-QS-19
 
-- [ ] 4.1 T-04 Gated integration and contract close-out
+- [x] 4.1 T-04 Gated integration and contract close-out
   Depends on: T-03
   Write scope: `tests/integration/prep-rls.test.ts`, `tests/unit/prep-rls-policies.test.ts`, `openspec/changes/add-quantitative-studio/tasks.md`, `openspec/changes/add-quantitative-studio/run-log.md`
   Entry: `tests/integration/prep-rls.test.ts`

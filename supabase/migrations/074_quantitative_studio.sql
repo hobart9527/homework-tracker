@@ -121,8 +121,7 @@ ALTER TABLE public.prep_mistakes
 -- ============================================================================
 
 REVOKE ALL ON TABLE public.prep_quantitative_items FROM PUBLIC, anon, authenticated;
-GRANT SELECT (id, template_id, domain, difficulty, stem, options, trap_types, status, created_at)
-  ON TABLE public.prep_quantitative_items TO authenticated;
+GRANT SELECT (id, template_id, domain, difficulty, stem, options, trap_types, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;
 
 -- ============================================================================
 -- 4) Row-level security
