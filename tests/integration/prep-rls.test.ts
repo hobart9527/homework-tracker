@@ -115,6 +115,18 @@ gated("Prep RLS database probes", () => {
     [LISTEN_SLEEP_QUESTIONS[2]]: "To suggest that the sleeping brain continues working on problems.",
   };
 
+  // 076 seeds three published prompts; probes add one draft and seed one
+  // submission per household.
+  const WRITE_PROMPTS = [
+    "0e000000-0000-4000-8000-000000000001",
+    "0e000000-0000-4000-8000-000000000002",
+    "0e000000-0000-4000-8000-000000000003",
+  ];
+  const WRITE_DRAFT_PROMPT = "0e000000-0000-4000-8000-0000000000ff";
+  const WRITE_A1 = id("000000000101");
+  const WRITE_B1 = id("000000000102");
+  const WRITE_RUBRIC = { ideas: 3, organization: 2, language: 4, conventions: 3, overall: 3 };
+
   const MISTAKE_A1 = id("0000000000f1");
   const MISTAKE_B1 = id("0000000000f2");
   const MASTERED_ID = id("0000000000f3");
@@ -125,6 +137,7 @@ gated("Prep RLS database probes", () => {
     "073_prep_session_completion.sql",
     "074_quantitative_studio.sql",
     "075_toefl_listening_lab.sql",
+    "076_ssat_writing.sql",
   ];
   const migrationsDir = resolve(process.cwd(), "supabase/migrations");
 
@@ -477,6 +490,28 @@ gated("Prep RLS database probes", () => {
         [[LISTEN_SLEEP, LISTEN_CITIES]]
       );
 
+      // 076 writing fixtures: one draft prompt that must stay invisible, and
+      // one submission per household (seeded prompts are never mutated).
+      await sql(
+        "INSERT INTO public.prep_writing_prompts (id, slug, genre, title, prompt, status) " +
+          "VALUES ($1::uuid, 'probe-draft', 'persuasive', 'Draft probe', 'Draft only.', 'draft') " +
+          "ON CONFLICT DO NOTHING",
+        [WRITE_DRAFT_PROMPT]
+      );
+      await sql(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(id, child_id, prompt_id, essay, word_count, duration_seconds, status, rubric, feedback, graded_at) " +
+          "VALUES ($1::uuid, $2::uuid, $3::uuid, 'Probe essay A1', 3, 1000, 'graded', $4::jsonb, " +
+          "\'{\"strengths\": [\"clear\"], \"improvements\": [\"detail\"]}\'::jsonb, now())",
+        [WRITE_A1, CHILD_A1, WRITE_PROMPTS[0], JSON.stringify(WRITE_RUBRIC)]
+      );
+      await sql(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(id, child_id, prompt_id, essay, word_count, duration_seconds, status) " +
+          "VALUES ($1::uuid, $2::uuid, $3::uuid, 'Probe essay B1', 3, 1000, 'grading_failed')",
+        [WRITE_B1, CHILD_B1, WRITE_PROMPTS[0]]
+      );
+
       for (const [mistake, child] of [[MISTAKE_A1, CHILD_A1], [MISTAKE_B1, CHILD_B1]] as const) {
         await sql(
           "INSERT INTO public.prep_mistakes (id, child_id, domain, item_ref_id) VALUES ($1::uuid, $2::uuid, 'reading', $3::uuid)",
@@ -498,6 +533,8 @@ gated("Prep RLS database probes", () => {
           [ITEM_GLOBAL_SYNONYM, ITEM_GLOBAL_ANALOGY, ITEM_GLOBAL_DRAFT, ITEM_GLOBAL_ARCHIVED],
         ]);
         await sql("DELETE FROM public.prep_quantitative_items WHERE id = ANY($1::uuid[])", [QUANT_ITEMS]);
+        await sql("DELETE FROM public.prep_writing_submissions WHERE id = ANY($1::uuid[])", [[WRITE_A1, WRITE_B1]]);
+        await sql("DELETE FROM public.prep_writing_prompts WHERE id = $1::uuid", [WRITE_DRAFT_PROMPT]);
         await sql("DELETE FROM public.reading_articles WHERE id = ANY($1::uuid[])", [[ARTICLE, DRAFT_ARTICLE]]);
         await sql("DELETE FROM auth.users WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
       });
@@ -1562,11 +1599,12 @@ gated("Prep RLS database probes", () => {
   // Idempotency
   // ---------------------------------------------------------------------
 
-  it("071-074 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
+  it("071-076 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
     const before = await schemaFingerprint();
     // 15 Prep policies (3 per child-owned/verbal table), 2 on quantitative items,
-    // 4 on the listening tables, plus the 4 existing policies on children.
-    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(25);
+    // 4 on the listening tables, 6 on the writing tables, plus the 4 existing
+    // policies on children.
+    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(31);
     expect(before.filter((line) => line.startsWith("function ")).length).toBe(6);
     expect(before.filter((line) => line.startsWith("trigger "))).toEqual([
       expect.stringContaining("trg_children_prep_config_parent_only"),
@@ -1863,5 +1901,161 @@ gated("Prep RLS database probes", () => {
       });
       expect(stored, status).toEqual({ completed_at: null, attempts: 0 });
     }
+  });
+
+  // ---------------------------------------------------------------------
+  // SSAT writing catalog and privacy (SCEN-WRITE-01, 02, 03)
+  // ---------------------------------------------------------------------
+
+  it("SCEN-WRITE-01: authenticated callers see only published writing prompts", async () => {
+    for (const reader of ["childA1", "parentA"] as const) {
+      const shown = await withPrincipal(reader, (sql) =>
+        sql("SELECT id, slug, genre, title, prompt, status FROM public.prep_writing_prompts ORDER BY id")
+      );
+      expect(sorted(shown.rows)).toEqual([...WRITE_PROMPTS].sort());
+      expect(shown.rows.every((row) => row.status === "published")).toBe(true);
+    }
+
+    // The draft prompt exists but is invisible under RLS.
+    const draft = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id FROM public.prep_writing_prompts WHERE id = $1::uuid", [WRITE_DRAFT_PROMPT])
+    );
+    expect(draft.rows).toEqual([]);
+
+    const service = await withPrincipal("service", (sql) =>
+      sql("SELECT count(*)::int AS count FROM public.prep_writing_prompts")
+    );
+    expect(service.rows[0].count).toBeGreaterThanOrEqual(4);
+
+    const anon = await withPrincipal("anon", (_sql, probe) =>
+      probe("SELECT id FROM public.prep_writing_prompts")
+    );
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-WRITE-02: submissions are visible only to the child and their parent", async () => {
+    for (const [reader, expected] of [
+      ["childA1", [WRITE_A1]],
+      ["parentA", [WRITE_A1]],
+      ["childB1", [WRITE_B1]],
+      ["parentB", [WRITE_B1]],
+    ] as const) {
+      const visible = await withPrincipal(reader, (sql) =>
+        sql("SELECT id, child_id, essay FROM public.prep_writing_submissions ORDER BY id")
+      );
+      expect(sorted(visible.rows), reader).toEqual(expected);
+    }
+
+    // Control: both rows exist and the service role sees them.
+    const service = await withPrincipal("service", (sql) =>
+      sql("SELECT id FROM public.prep_writing_submissions WHERE id = ANY($1::uuid[])", [[WRITE_A1, WRITE_B1]])
+    );
+    expect(sorted(service.rows)).toEqual([WRITE_A1, WRITE_B1].sort());
+
+    const anon = await withPrincipal("anon", (_sql, probe) =>
+      probe("SELECT id FROM public.prep_writing_submissions")
+    );
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-WRITE-03: clients cannot write grading columns and children write only their own submissions", async () => {
+    // No UPDATE or DELETE grant exists: even the owner's write is denied.
+    for (const statement of [
+      "UPDATE public.prep_writing_submissions SET status = 'graded', rubric = '{}'::jsonb WHERE id = $1::uuid",
+      "UPDATE public.prep_writing_submissions SET essay = 'rewritten' WHERE id = $1::uuid",
+      "DELETE FROM public.prep_writing_submissions WHERE id = $1::uuid",
+    ]) {
+      const denied = await withPrincipal("childA1", (_sql, probe) => probe(statement, [WRITE_A1]));
+      expect(denied.error?.code, statement).toBe("42501");
+    }
+
+    const stored = await asAdmin((sql) =>
+      sql("SELECT status, essay, rubric FROM public.prep_writing_submissions WHERE id = $1::uuid", [WRITE_A1])
+    );
+    expect(stored.rows[0]).toMatchObject({
+      status: "graded",
+      essay: "Probe essay A1",
+      rubric: WRITE_RUBRIC,
+    });
+
+    // A child may insert an own submission with the granted client columns.
+    const inserted = await withPrincipal("childA1", (_sql, probe) =>
+      probe(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(child_id, prompt_id, essay, word_count, duration_seconds) " +
+          "VALUES ($1::uuid, $2::uuid, 'Own probe essay', 3, 60) RETURNING id, status",
+        [CHILD_A1, WRITE_PROMPTS[0]]
+      )
+    );
+    expect(inserted.error).toBeNull();
+    expect(inserted.rows[0].status).toBe("grading");
+    await asAdmin((sql) =>
+      sql("DELETE FROM public.prep_writing_submissions WHERE id = $1::uuid", [inserted.rows[0].id])
+    );
+
+    // Claiming a status is not granted either.
+    const statusInsert = await withPrincipal("childA1", (_sql, probe) =>
+      probe(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(child_id, prompt_id, essay, word_count, duration_seconds, status) " +
+          "VALUES ($1::uuid, $2::uuid, 'Forged status', 2, 60, 'graded')",
+        [CHILD_A1, WRITE_PROMPTS[0]]
+      )
+    );
+    expect(statusInsert.error?.code).toBe("42501");
+
+    // A child cannot insert for another child, and a parent cannot insert at all.
+    const foreignInsert = await withPrincipal("childA1", (_sql, probe) =>
+      probe(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(child_id, prompt_id, essay, word_count, duration_seconds) " +
+          "VALUES ($1::uuid, $2::uuid, 'Foreign probe essay', 3, 60)",
+        [CHILD_B1, WRITE_PROMPTS[0]]
+      )
+    );
+    expect(foreignInsert.error?.code).toBe("42501");
+
+    const parentInsert = await withPrincipal("parentA", (_sql, probe) =>
+      probe(
+        "INSERT INTO public.prep_writing_submissions " +
+          "(child_id, prompt_id, essay, word_count, duration_seconds) " +
+          "VALUES ($1::uuid, $2::uuid, 'Parent probe essay', 3, 60)",
+        [CHILD_A1, WRITE_PROMPTS[0]]
+      )
+    );
+    expect(parentInsert.error?.code).toBe("42501");
+
+    // Prompts are service-owned: no client role can write them.
+    for (const principal of ["childA1", "parentA"] as const) {
+      const promptInsert = await withPrincipal(principal, (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_writing_prompts (slug, genre, title, prompt, status) " +
+            "VALUES ('forged-writing', 'narrative', 'Forged', 'Forged prompt.', 'published')"
+        )
+      );
+      expect(promptInsert.error?.code, principal).toBe("42501");
+      const promptUpdate = await withPrincipal(principal, (_sql, probe) =>
+        probe("UPDATE public.prep_writing_prompts SET prompt = 'changed'")
+      );
+      expect(promptUpdate.error?.code, principal).toBe("42501");
+    }
+
+    // The service role owns the grading write.
+    const graded = await withPrincipal("service", (_sql, probe) =>
+      probe(
+        "UPDATE public.prep_writing_submissions SET status = 'graded', rubric = $2::jsonb, " +
+          "feedback = '{\"strengths\": [], \"improvements\": []}'::jsonb, graded_at = now() " +
+          "WHERE id = $1::uuid RETURNING status, rubric",
+        [WRITE_B1, JSON.stringify(WRITE_RUBRIC)]
+      )
+    );
+    expect(graded.error).toBeNull();
+    expect(graded.rows[0]).toMatchObject({ status: "graded", rubric: WRITE_RUBRIC });
+
+    // The database refuses a graded shape without a rubric.
+    const shape = await withPrincipal("service", (_sql, probe) =>
+      probe("UPDATE public.prep_writing_submissions SET rubric = NULL WHERE id = $1::uuid", [WRITE_B1])
+    );
+    expect(shape.error?.code).toBe("23514");
   });
 });

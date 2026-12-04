@@ -30,7 +30,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-writing-ui.test.ts`
   - Scenarios: SCEN-WRITE-17, SCEN-WRITE-18, SCEN-WRITE-19
 
-- [ ] 5.1 T-05 Gated integration and close-out
+- [x] 5.1 T-05 Gated integration and close-out
   - Depends on: T-04
   - Write scope: `tests/integration/prep-rls.test.ts`, `openspec/changes/add-ssat-writing/tasks.md`, `openspec/changes/add-ssat-writing/run-log.md`
   - Entry: `tests/integration/prep-rls.test.ts`

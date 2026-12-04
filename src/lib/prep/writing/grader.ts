@@ -175,7 +175,9 @@ function providerContent(payload: unknown): string | null {
 export async function gradeWriting(
   input: GradeWritingInput
 ): Promise<WritingGradeResult> {
-  const config = providerConfig(input.env ?? process.env);
+  const config = providerConfig(
+    (input.env ?? process.env) as WritingGraderEnv
+  );
   if (config.apiKey === "") {
     // No key: honest unavailable state, no request, no fabricated score.
     return { status: "grading_unavailable", reason: "provider_not_configured" };
