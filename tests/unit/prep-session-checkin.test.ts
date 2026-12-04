@@ -223,6 +223,18 @@ function makeCompletePrepSessionFake(db: {
     const correct = attempts.filter((t) => t.is_correct).length;
     const skipped = attempts.filter((t) => t.action_state === "skipped").length;
     const incorrect = attempts.length - correct - skipped;
+    // Per-attempt review array rebuilt from stored attempts (073, PREP5-1):
+    // explanations come from the graded item rows, never the client payload.
+    const items = attempts.map((t) => ({
+      itemRefId: t.item_ref_id,
+      domain: t.domain,
+      isCorrect: t.is_correct,
+      actionState: t.action_state,
+      explanation:
+        t.domain === "reading"
+          ? (db.readingQuestions.find((q) => q.id === t.item_ref_id)?.explanation ?? null)
+          : (db.verbalItems.find((i) => i.id === t.item_ref_id)?.explanation ?? null),
+    }));
     return {
       data: {
         status: completedHere ? "completed" : "already_completed",
@@ -234,6 +246,7 @@ function makeCompletePrepSessionFake(db: {
         skipped,
         attempts: attempts.length,
         vocabApplied: completedHere ? args.p_vocab_updates.length : 0,
+        items,
       },
       error: null,
     };
@@ -253,7 +266,7 @@ function makeDb() {
     ],
     check_ins: [] as Row[],
     // Grading keys for the RPC fake.
-    verbalItems: [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B" }],
+    verbalItems: [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B", explanation: "lucid comes from lux (light)" }],
     readingQuestions: [] as Row[],
     readingArticles: [] as Row[],
   };
@@ -631,6 +644,113 @@ describe("POST /api/prep/sessions/complete", () => {
       completionRequest({ ...VALID_BODY, answers: [{ itemRefId: "v-1", domain: "math", actionState: "answered" }] })
     );
     expect(response.status).toBe(400);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PREP5-1: per-attempt explanations in the completion result
+// ---------------------------------------------------------------------------
+
+describe("complete_prep_session result items (PREP5-1)", () => {
+  it("the completion result carries per-item isCorrect, actionState, and the stored explanation", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "B", actionState: "answered", timeSpentMs: 21_000 },
+        ],
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toEqual({
+      itemRefId: "v-1",
+      domain: "verbal_synonym",
+      isCorrect: true,
+      actionState: "answered",
+      explanation: "lucid comes from lux (light)",
+    });
+  });
+
+  it("a replay (already_completed) returns the same stored items array", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+    const payload = {
+      ...VALID_BODY,
+      answers: [
+        { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "B", actionState: "answered", timeSpentMs: 21_000 },
+      ],
+    };
+
+    const first = await POST(completionRequest(payload));
+    const replay = await POST(completionRequest(payload));
+
+    const firstBody = await first.json();
+    const replayBody = await replay.json();
+    expect(replayBody.status).toBe("already_completed");
+    expect(replayBody.checkin).toBeNull();
+    expect(replayBody.items).toEqual(firstBody.items);
+  });
+
+  it("an item without an explanation yields explanation: null, not a fabricated string", async () => {
+    const db = makeDb();
+    db.verbalItems = [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B" }];
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "A", actionState: "answered", timeSpentMs: 5_000 },
+        ],
+      })
+    );
+
+    const body = await response.json();
+    expect(body.items[0].isCorrect).toBe(false);
+    expect(body.items[0].explanation).toBeNull();
+  });
+
+  it("completePrepSession normalizes a missing items array to [] instead of crashing callers", async () => {
+    const rpcClient = {
+      rpc: vi.fn().mockResolvedValue({
+        data: {
+          status: "completed",
+          sessionId: "s-1",
+          rawScore: 0,
+          netScore: 0,
+          correct: 0,
+          incorrect: 0,
+          skipped: 0,
+          attempts: 0,
+          vocabApplied: 0,
+          // pre-PREP5-1 RPC image: no items array
+        },
+        error: null,
+      }),
+    };
+    const cardClient = { from: vi.fn() };
+
+    const outcome = await completePrepSession({
+      rpcClient,
+      cardClient,
+      sessionId: "s-1",
+      childId: "child-1",
+      durationSeconds: 30,
+      answers: [],
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(Array.isArray(outcome.result.items)).toBe(true);
+      expect(outcome.result.items).toEqual([]);
+    }
   });
 });
 

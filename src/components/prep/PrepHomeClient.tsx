@@ -1,19 +1,35 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import { useTranslation } from "@/hooks/useTranslation";
 import { createClient } from "@/lib/supabase/client";
 import type { DailyMixResponse } from "./prepClient";
+import type { PrepSessionPlan } from "./PrepVerbalDrill";
 
 /**
  * /prep — today's Adaptive Daily Mix launcher. Reads
  * `GET /api/prep/daily-mix?childId=...&day=weekday|weekend` (PREP-2). Shows
  * mix items, the time budget, and the mode. No predicted/scaled exam score
  * anywhere (SCEN-SESS-12).
+ *
+ * Launching hands the assembled session to the drill: the mix queue, mode,
+ * and budget travel in sessionStorage and the drill consumes exactly the
+ * plan's items (finding 4). Weekend Section Block requests the weekend mix
+ * with `day=weekend` and starts the session as `section_block`.
  */
+const PLAN_STORAGE_KEY = "prep.session-plan.v1";
+
+function writePlan(plan: PrepSessionPlan) {
+  try {
+    window.sessionStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(plan));
+  } catch {
+    // sessionStorage unavailable: the drill falls back to a standalone run.
+  }
+}
+
 export default function PrepHomeClient() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -21,7 +37,9 @@ export default function PrepHomeClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mix, setMix] = useState<DailyMixResponse | null>(null);
+  const [weekendMix, setWeekendMix] = useState<DailyMixResponse | null>(null);
   const [weekendMinutes, setWeekendMinutes] = useState<number | null>(null);
+  const [unsupportedKind, setUnsupportedKind] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,16 +70,29 @@ export default function PrepHomeClient() {
         }
 
         setWeekendMinutes(child.prep_weekend_minutes ?? null);
+        const childId = encodeURIComponent(child.id);
 
-        const response = await fetch(
-          `/api/prep/daily-mix?childId=${encodeURIComponent(child.id)}&day=weekday`
+        const weekdayResponse = await fetch(
+          `/api/prep/daily-mix?childId=${childId}&day=weekday`
         );
-        if (!response.ok) {
+        if (!weekdayResponse.ok) {
           if (!cancelled) setError(t("prep.home.loadError"));
           return;
         }
-        const data = (await response.json()) as DailyMixResponse;
-        if (!cancelled) setMix(data);
+        const weekdayData = (await weekdayResponse.json()) as DailyMixResponse;
+        if (!cancelled) setMix(weekdayData);
+
+        // The weekend Section Block only exists when the parent configured a
+        // weekend target; otherwise no weekend request is made (SCEN-ACT-04).
+        if (child.prep_weekend_minutes != null && !cancelled) {
+          const weekendResponse = await fetch(
+            `/api/prep/daily-mix?childId=${childId}&day=weekend`
+          );
+          if (weekendResponse.ok) {
+            const weekendData = (await weekendResponse.json()) as DailyMixResponse;
+            if (!cancelled) setWeekendMix(weekendData);
+          }
+        }
       } catch {
         if (!cancelled) setError(t("prep.home.loadError"));
       } finally {
@@ -76,6 +107,28 @@ export default function PrepHomeClient() {
   }, [locale, router, t]);
 
   const hasWeekendBlock = weekendMinutes != null;
+
+  // Launches the plan: hands the queue/mode/budget to the drill. Verbal items
+  // route to the synonym/analogy drills; other kinds are surfaced explicitly
+  // rather than silently substituted with synonym practice (finding 4).
+  const launchPlan = useCallback(
+    (sessionMix: DailyMixResponse | null, planMode: "daily_mix" | "section_block") => {
+      if (!sessionMix) return;
+      const firstVerbal = sessionMix.items.find((item) => item.kind === "verbal");
+      if (!firstVerbal) {
+        // No verbal item in this mix: name the unsupported kind instead of
+        // opening an unrelated drill.
+        setUnsupportedKind(sessionMix.items[0]?.kind ?? null);
+        return;
+      }
+      writePlan({
+        mode: planMode,
+        budgetMinutes: sessionMix.budgetMinutes,
+        items: sessionMix.items,
+      });
+    },
+    []
+  );
 
   return (
     <div className="px-4 py-6 max-w-3xl mx-auto space-y-6">
@@ -95,6 +148,12 @@ export default function PrepHomeClient() {
       {error && (
         <div role="alert" className="text-coral-700 bg-coral-50 border border-coral-200 rounded-xl px-4 py-3">
           {error}
+        </div>
+      )}
+
+      {unsupportedKind && (
+        <div role="alert" className="text-ink-700 bg-honey-50 border border-honey-200 rounded-xl px-4 py-3">
+          {t("prep.home.unsupportedKind")}
         </div>
       )}
 
@@ -141,20 +200,14 @@ export default function PrepHomeClient() {
             </>
           )}
 
-          <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Link
-              href="/prep/verbal"
-              className="flex items-center justify-center rounded-xl bg-forest-500 text-white font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
-            >
-              {t("prep.verbal.synonymDrill")}
-            </Link>
-            <Link
-              href="/prep/analogy"
-              className="flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
-            >
-              {t("prep.verbal.analogyDrill")}
-            </Link>
-          </div>
+          <Link
+            href="/prep/verbal"
+            data-testid="daily-mix-launch"
+            onClick={() => launchPlan(mix, "daily_mix")}
+            className="mt-5 flex items-center justify-center rounded-xl bg-forest-500 text-white font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+          >
+            {t("prep.home.start")}
+          </Link>
         </section>
       )}
 
@@ -175,12 +228,16 @@ export default function PrepHomeClient() {
               {t("prep.home.weekendUnavailable")}
             </p>
           )}
-          <Link
-            href="/prep/verbal"
-            className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
-          >
-            {t("prep.home.weekendStart")}
-          </Link>
+          {hasWeekendBlock && weekendMix && (
+            <Link
+              href="/prep/verbal"
+              data-testid="weekend-launch"
+              onClick={() => launchPlan(weekendMix, "section_block")}
+              className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+            >
+              {t("prep.home.weekendStart")}
+            </Link>
+          )}
         </section>
       )}
 

@@ -25,19 +25,71 @@ type DrillMode = "synonym" | "analogy";
 
 type Phase = "loading" | "drill" | "feedback" | "error";
 
+export type PrepMixItemKind = "vocab_review" | "mistake_redrill" | "verbal" | "reading";
+
+/**
+ * One item of the assembled mix (PREP-2 `GET /api/prep/daily-mix`). The drill
+ * consumes verbal items from this queue; other kinds are surfaced explicitly
+ * instead of silently substituted with synonym practice.
+ */
+export type PrepMixQueueItem = {
+  kind: PrepMixItemKind;
+  refId: string;
+  estimatedMinutes: number;
+};
+
+export type PrepSessionPlan = {
+  mode: "daily_mix" | "section_block";
+  budgetMinutes: number;
+  items: PrepMixQueueItem[];
+};
+
 /**
  * /prep/verbal — Synonym Speed Drill and Analogy Bridge Trainer.
  *
  * Contracts used exactly as implemented by PREP-2/3:
  *   - GET  /api/prep/verbal?childId=…&itemType=synonym|analogy (published, household-scoped;
  *     the answer key and explanation never cross the client boundary)
+ *   - POST /api/prep/verbal { childId, itemRefId, bridgeType } (analogy bridge record)
  *   - GET  /api/reading/dictionary?word=…&lang=en (root/affix hint: morphology only, never the answer)
  *   - POST /api/prep/sessions/complete (server grading; the client submits answers,
  *     action states, and timing only — never claimed correctness)
  *
  * Session rows are created by the prep_start_session RPC (071, child-only).
+ * When `plan` is given (launcher handoff), only that plan's verbal items are
+ * drilled and the session starts in the plan's mode; without a plan the drill
+ * behaves standalone.
  */
-export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
+const PLAN_STORAGE_KEY = "prep.session-plan.v1";
+
+function readPlan(): PrepSessionPlan | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PLAN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PrepSessionPlan;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed.mode === "daily_mix" || parsed.mode === "section_block") &&
+      typeof parsed.budgetMinutes === "number" &&
+      Array.isArray(parsed.items)
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export default function PrepVerbalDrill({
+  mode,
+  plan,
+}: {
+  mode: DrillMode;
+  plan?: PrepSessionPlan;
+}) {
   const { t } = useTranslation();
   const router = useRouter();
   const locale = useLocale();
@@ -51,6 +103,10 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [flagGuess, setFlagGuess] = useState(false);
   const [bridgeChoice, setBridgeChoice] = useState<string | null>(null);
+  // Server-acknowledged bridge state per item (SCEN-VERB-03/04): options
+  // unlock only after POST /api/prep/verbal confirmed the recorded bridge.
+  const [bridgeRecordedIds, setBridgeRecordedIds] = useState<Set<string>>(new Set());
+  const [bridgeSubmitting, setBridgeSubmitting] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [hintState, setHintState] = useState<"idle" | "loading" | "shown" | "missing">("idle");
   const [attempts, setAttempts] = useState<AttemptRecord[]>([]);
@@ -61,8 +117,9 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
   const item = items[current] ?? null;
   const drillActive = phase === "drill" && item != null;
 
-  // Per-item pacing timer (SCEN-VERB-01): runs only while an item is live.
-  const timer = usePacingTimer(drillActive);
+  // Per-item pacing timer (SCEN-VERB-01): runs only while an item is live and
+  // resets whenever the item's ref id changes, so each item starts fresh.
+  const timer = usePacingTimer(drillActive, item?.id);
   const timerStopRef = useRef(timer.stop);
   timerStopRef.current = timer.stop;
 
@@ -89,6 +146,15 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
         }
         setChildId(child.id);
 
+        // Launcher handoff: the plan can arrive as a prop or through
+        // sessionStorage (written by the /prep launcher). The plan's verbal
+        // items are the drill queue and the session starts in the plan's
+        // mode; standalone drills fall back to the itemType listing.
+        const effectivePlan = plan ?? readPlan();
+        const planVerbalRefs = effectivePlan
+          ? effectivePlan.items.filter((entry) => entry.kind === "verbal").map((entry) => entry.refId)
+          : null;
+
         const itemTypeQuery = encodeURIComponent(mode);
         const response = await fetch(
           `/api/prep/verbal?childId=${encodeURIComponent(child.id)}&itemType=${itemTypeQuery}`
@@ -101,9 +167,13 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
           return;
         }
         const data = (await response.json()) as { items: VerbalItem[] };
-        const loaded = (data.items ?? []).filter(
+        let loaded = (data.items ?? []).filter(
           (entry) => Array.isArray(entry.options) && entry.options.length > 0
         );
+        if (planVerbalRefs) {
+          const refSet = new Set(planVerbalRefs);
+          loaded = loaded.filter((entry) => refSet.has(entry.id));
+        }
         if (!cancelled) {
           setItems(loaded);
           setPhase("drill");
@@ -116,7 +186,11 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
               ? tracks[0]
               : "mixed";
           try {
-            const newSessionId = await startPrepSession(child.id, "daily_mix", track);
+            const newSessionId = await startPrepSession(
+              child.id,
+              effectivePlan?.mode ?? "daily_mix",
+              track
+            );
             if (!cancelled) setSessionId(newSessionId);
           } catch {
             // Session start failure is surfaced, not hidden: completion needs a
@@ -139,7 +213,7 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
     return () => {
       cancelled = true;
     };
-  }, [locale, mode, router, t]);
+  }, [locale, mode, plan, router, t]);
 
   // Root/affix hint on request. The dictionary route returns morphology and
   // definitions — everything except the item's stored answer key — so the
@@ -187,6 +261,38 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
       setHintState("missing");
     }
   }, [hintState, item]);
+
+  // Analogy bridge submission: records the relationship through the existing
+  // POST /api/prep/verbal contract. Options stay locked until the server
+  // acknowledges; a failure surfaces and keeps them locked (SCEN-VERB-03/04).
+  const submitBridge = useCallback(
+    async (bridgeType: string) => {
+      if (!item || !childId || bridgeSubmitting) return;
+      setBridgeChoice(bridgeType);
+      setBridgeSubmitting(true);
+      try {
+        const response = await fetch("/api/prep/verbal", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            childId,
+            itemRefId: item.id,
+            bridgeType,
+          }),
+        });
+        if (!response.ok) {
+          setBridgeChoice(null);
+          return;
+        }
+        setBridgeRecordedIds((prev) => new Set(prev).add(item.id));
+      } catch {
+        setBridgeChoice(null);
+      } finally {
+        setBridgeSubmitting(false);
+      }
+    },
+    [bridgeSubmitting, childId, item]
+  );
 
   const submitAll = useCallback(
     async (allAttempts: AttemptRecord[]) => {
@@ -275,9 +381,12 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
     });
   }, [finishItem, item, mode, timer.elapsedMs]);
 
-  // Analogy bridge gate: options stay disabled until a bridge relationship is
-  // recorded (SCEN-VERB-03). The choice is submitted with the attempt.
-  const bridgeGateOpen = mode !== "analogy" || bridgeChoice != null;
+  // Analogy bridge gate: options stay disabled until the server has recorded
+  // a bridge relationship for this item (SCEN-VERB-03). A selected-but-
+  // unacknowledged choice does not unlock.
+  const bridgeGateOpen =
+    mode !== "analogy" ||
+    (item != null && bridgeRecordedIds.has(item.id));
 
   const feedbackSummary = useMemo(() => {
     if (!completion) return null;
@@ -355,6 +464,13 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
         <section className="space-y-2">
           {attempts.map((attempt, index) => {
             const drillItem = items.find((entry) => entry.id === attempt.itemRefId);
+            // Per-item concrete explanations come from the completion
+            // response's `items` array (073), built server-side after grading.
+            // Never rendered before submission; null explanation renders
+            // nothing extra.
+            const graded = completion.items?.find(
+              (entry) => entry.itemRefId === attempt.itemRefId
+            );
             return (
               <div
                 key={attempt.itemRefId}
@@ -364,6 +480,16 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
                   {index + 1}. {drillItem?.stem ?? ""}
                 </p>
                 <p className="text-sm text-ink-600 mt-1">
+                  {graded ? (
+                    <span
+                      className={
+                        graded.isCorrect ? "text-forest-700" : "text-coral-700"
+                      }
+                      data-testid="item-correctness"
+                    >
+                      {graded.isCorrect ? "✓" : "✗"}
+                    </span>
+                  ) : null}{" "}
                   {attempt.actionState === "skipped"
                     ? t("prep.verbal.skip")
                     : (attempt.selectedAnswer ?? "")}
@@ -375,6 +501,17 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
                     ? ` · ${t("prep.verbal.flagged")}`
                     : ""}
                 </p>
+                {graded?.explanation && (
+                  <p
+                    className="text-sm text-ink-500 mt-2"
+                    data-testid="item-explanation"
+                  >
+                    <span className="font-medium">
+                      {t("prep.verbal.explanation")}:{" "}
+                    </span>
+                    {graded.explanation}
+                  </p>
+                )}
               </div>
             );
           })}
@@ -435,7 +572,7 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
                 <button
                   key={bridge}
                   type="button"
-                  onClick={() => setBridgeChoice(bridge)}
+                  onClick={() => void submitBridge(bridge)}
                   aria-pressed={bridgeChoice === bridge}
                   data-testid={`bridge-${bridge}`}
                   className={`rounded-full border min-h-[44px] px-4 text-sm font-medium transition-colors duration-fast focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600 ${
@@ -450,7 +587,9 @@ export default function PrepVerbalDrill({ mode }: { mode: DrillMode }) {
             </div>
             {!bridgeGateOpen && (
               <p className="text-xs text-coral-700" data-testid="bridge-gate-message">
-                {t("prep.verbal.bridgeRequired")}
+                {bridgeChoice != null || bridgeSubmitting
+                  ? t("prep.verbal.bridgeRecording")
+                  : t("prep.verbal.bridgeRequired")}
               </p>
             )}
           </fieldset>

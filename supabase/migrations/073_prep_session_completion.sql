@@ -38,6 +38,10 @@
 -- correct - 0.25 x incorrect, with skips contributing zero.
 -- vocabApplied counts the transitions applied by this call, so it is 0 when
 -- the session was already completed.
+-- items is the per-attempt review array built from stored attempts: each entry
+-- carries itemRefId, domain, isCorrect, actionState, and the graded item's
+-- stored explanation (null when absent). A replay returns the same stored
+-- array, because it is rebuilt from prep_item_attempts.
 --
 -- Error protocol (SQLSTATE / message prefix)
 --   22023 PREP_INPUT_INVALID        malformed argument
@@ -49,8 +53,14 @@
 --
 -- Re-runnable: CREATE OR REPLACE; GRANT / REVOKE are idempotent.
 --
+-- The file also defines prep_session_review_items(uuid), the service-role
+-- helper that builds the per-attempt review array consumed as the result's
+-- items key. It lives outside the completion body so the completion result
+-- keys stay exactly the frozen aggregate set.
+--
 -- Rollback (DO NOT EXECUTE; reference only):
 --   DROP FUNCTION IF EXISTS public.complete_prep_session(uuid, uuid, integer, jsonb, jsonb);
+--   DROP FUNCTION IF EXISTS public.prep_session_review_items(uuid);
 
 BEGIN;
 
@@ -62,7 +72,7 @@ CREATE OR REPLACE FUNCTION public.complete_prep_session(
   p_duration_seconds integer,
   p_answers jsonb,        -- [{ itemRefId, domain, selectedAnswer, actionState, timeSpentMs }]
   p_vocab_updates jsonb   -- server-computed [{ cardId, expectedRevision, nextState }]
-) returns jsonb           -- { status, sessionId, rawScore, netScore, correct, incorrect, skipped, attempts, vocabApplied }
+) returns jsonb           -- { status, sessionId, rawScore, netScore, correct, incorrect, skipped, attempts, vocabApplied, items: [{ itemRefId, domain, isCorrect, actionState, explanation }] }
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
@@ -305,7 +315,10 @@ BEGIN
   END IF;
 
   -- 5) Build the summary from stored attempts, so a replay returns the same
-  -- numbers as the call that completed the session.
+  -- numbers — and the same per-item explanations — as the call that completed
+  -- the session. Explanations come from the graded item's stored row
+  -- (reading_questions / prep_verbal_items), never from the client payload,
+  -- and only after grading (SCEN-VERB-12 / SCEN-SESS-12).
   SELECT count(*),
          count(*) FILTER (WHERE a.is_correct),
          count(*) FILTER (WHERE a.action_state = 'skipped')
@@ -314,7 +327,13 @@ BEGIN
    WHERE a.session_id = p_session_id;
   v_incorrect := v_attempts - v_correct - v_skipped;
 
+  -- The result is the frozen nine-key aggregate summary merged with the
+  -- per-attempt review array (PREP5-1). The merge runs in this order so the
+  -- review payload cannot overwrite an aggregate key.
   RETURN jsonb_build_object(
+           'items', public.prep_session_review_items(p_session_id)
+         )
+         || jsonb_build_object(
     'status', CASE WHEN v_completed_here THEN 'completed' ELSE 'already_completed' END,
     'sessionId', p_session_id,
     'rawScore', v_correct,
@@ -328,10 +347,52 @@ BEGIN
 END;
 $$;
 
+-- The per-attempt review array of a completed session (PREP5-1): every stored
+-- attempt with the graded item's stored explanation. Built from
+-- prep_item_attempts, so a replay returns the same stored array; the
+-- explanation text comes from the item rows (reading_questions /
+-- prep_verbal_items), never from anything a client submitted, and the answer
+-- keys never leave this function.
+--
+-- Service-role only, like the completion routine: it exposes graded outcomes
+-- and explanations, which only the completion path may hand to a child.
+CREATE OR REPLACE FUNCTION public.prep_session_review_items(
+  p_session_id uuid
+)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT COALESCE(jsonb_agg(item ORDER BY item.seq), '[]'::jsonb)
+    FROM (
+      SELECT a.created_at AS seq,
+             jsonb_build_object(
+               'itemRefId', a.item_ref_id,
+               'domain', a.domain,
+               'isCorrect', a.is_correct,
+               'actionState', a.action_state,
+               'explanation', CASE
+                 WHEN a.domain = 'reading' THEN
+                   (SELECT rq.explanation FROM public.reading_questions rq WHERE rq.id = a.item_ref_id)
+                 ELSE
+                   (SELECT vi.explanation FROM public.prep_verbal_items vi WHERE vi.id = a.item_ref_id)
+               END
+             ) AS item
+        FROM public.prep_item_attempts a
+       WHERE a.session_id = p_session_id
+    ) AS attempts_with_items;
+$$;
+
 -- server-only:
 REVOKE EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) FROM authenticated, anon;
 GRANT EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) TO service_role;
 -- Functions are executable by PUBLIC by default; close that path too.
 REVOKE EXECUTE ON FUNCTION public.complete_prep_session(uuid, uuid, integer, jsonb, jsonb) FROM PUBLIC;
+
+REVOKE EXECUTE ON FUNCTION prep_session_review_items(uuid) FROM authenticated, anon;
+GRANT EXECUTE ON FUNCTION prep_session_review_items(uuid) TO service_role;
+REVOKE EXECUTE ON FUNCTION public.prep_session_review_items(uuid) FROM PUBLIC;
 
 COMMIT;

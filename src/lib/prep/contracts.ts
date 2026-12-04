@@ -27,7 +27,7 @@ export type PrepDomain = "verbal_synonym" | "verbal_analogy" | "reading";
 export type PrepActionState = "answered" | "skipped" | "flagged_guess";
 export type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease: number; reps: number; lapses: number; dueAt: string; lastReviewedAt: string | null };
 export type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };
-export type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number };
+export type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number; items: Array<{ itemRefId: string; domain: PrepDomain; isCorrect: boolean; actionState: PrepActionState; explanation: string | null }> };
 
 /**
  * `complete_prep_session` is callable through the service-role client only.
@@ -38,8 +38,12 @@ export type CompletePrepSessionResult = { status: "completed" | "already_complet
  * In the result, `rawScore` counts correct answers and `netScore` is
  * `correct - 0.25 * incorrect`, with skips contributing zero. `vocabApplied`
  * counts the transitions applied by that call, so it is 0 when the session
- * was already completed. The handler must not run a second Auto Check-in for
- * `already_completed`.
+ * was already completed. `items` is the per-attempt review array rebuilt from
+ * stored attempts after grading: each entry carries the graded item's stored
+ * explanation (`null` when absent), so a replay returns the same array. No
+ * answer keys cross the boundary — before submission the item listing carries
+ * no correctness or explanation. The handler must not run a second Auto
+ * Check-in for `already_completed`.
  */
 
 // ---------------------------------------------------------------------------

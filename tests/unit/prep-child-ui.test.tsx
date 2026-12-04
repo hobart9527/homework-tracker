@@ -110,7 +110,9 @@ vi.mock("@/lib/supabase/client", () => ({
   createClient: createClientMock,
 }));
 
-import PrepVerbalDrill from "@/components/prep/PrepVerbalDrill";
+import PrepVerbalDrill, {
+  type PrepSessionPlan,
+} from "@/components/prep/PrepVerbalDrill";
 import PrepVaultClient from "@/components/prep/PrepVaultClient";
 import PrepHomeClient from "@/components/prep/PrepHomeClient";
 import PrepCheckinBanner from "@/components/prep/PrepCheckinBanner";
@@ -124,6 +126,10 @@ import {
   type DailyMixCandidate,
 } from "@/lib/prep/daily-mix";
 import { BRIDGE_TYPES, scoreAttempts } from "@/lib/prep/scoring";
+
+// Route-collision guard (finding 1): the (prep) group adds no URL segment,
+// so the pages must live at (prep)/prep/** to serve /prep/*. The child home
+// stays the only page resolving to /[locale].
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -247,6 +253,16 @@ const COMPLETION_BASE = {
   skipped: 0,
   attempts: 2,
   vocabApplied: 0,
+  // Per-attempt review array (073, PREP5-1): server-sent after grading only.
+  items: [
+    {
+      itemRefId: "0b7fd340-1111-4111-8111-111111111111",
+      domain: "verbal_synonym",
+      isCorrect: true,
+      actionState: "answered",
+      explanation: "lucid comes from lux (light)",
+    },
+  ],
 };
 
 // Predicted/scaled/percentile score patterns that must never appear in
@@ -546,6 +562,18 @@ describe("Analogy bridge gate (SCEN-VERB-03)", () => {
       )
     );
 
+    // Bridge POST acknowledgement (finding 3).
+    const fetchMock = vi.fn((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        url.includes("/api/prep/verbal") && init?.method === "POST"
+          ? jsonResponse({ recorded: { itemRefId: ANALOGY_ITEM.id, bridgeType: BRIDGE_TYPES[3] } })
+          : url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [ANALOGY_ITEM] })
+            : jsonResponse({}, 404)
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
     const { container } = render(
       createElement(PrepVerbalDrill, { mode: "analogy" })
     );
@@ -559,14 +587,17 @@ describe("Analogy bridge gate (SCEN-VERB-03)", () => {
     }
     expect(screen.getByTestId("bridge-gate-message")).toBeInTheDocument();
 
-    // Record the bridge: one supported type.
+    // Record the bridge: one supported type; options unlock only after the
+    // server acknowledges the POST.
     act(() => {
       (screen.getByTestId(`bridge-${BRIDGE_TYPES[3]}`) as HTMLButtonElement).click();
     });
 
-    for (const option of screen.getAllByTestId("answer-option")) {
-      expect(option).not.toBeDisabled();
-    }
+    await waitFor(() => {
+      for (const option of screen.getAllByTestId("answer-option")) {
+        expect(option).not.toBeDisabled();
+      }
+    });
     expect(screen.queryByTestId("bridge-gate-message")).not.toBeInTheDocument();
     expectNoForbiddenScoreText(container);
   });
@@ -962,5 +993,516 @@ describe("Accessibility invariants", () => {
       // The visible-focus rule: every control carries an outline token.
       expect(element.className).toMatch(/focus-visible:outline/);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 1: route collision — (prep) pages resolve to /prep/*
+// ---------------------------------------------------------------------------
+
+describe("Route layout (finding 1)", () => {
+  const { existsSync, readdirSync } = require("node:fs") as typeof import("node:fs");
+  const { resolve } = require("node:path") as typeof import("node:path");
+
+  const prepDir = resolve(process.cwd(), "src/app/[locale]/(prep)");
+
+  it("prep entry pages live under (prep)/prep/ so they serve /prep/* URLs", () => {
+    for (const rel of [
+      "prep/page.tsx",
+      "prep/layout.tsx",
+      "prep/verbal/page.tsx",
+      "prep/analogy/page.tsx",
+      "prep/vault/page.tsx",
+    ]) {
+      expect(existsSync(resolve(prepDir, rel)), `missing ${rel}`).toBe(true);
+    }
+    // The group root has no page.tsx — otherwise it would collide with
+    // (child)/page.tsx for the / URL.
+    expect(existsSync(resolve(prepDir, "page.tsx"))).toBe(false);
+    // The child home remains the / route.
+    expect(existsSync(resolve(process.cwd(), "src/app/[locale]/(child)/page.tsx"))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 2: timer resets between items
+// ---------------------------------------------------------------------------
+
+describe("Timer reset between items (finding 2)", () => {
+  function stubTwoItemDrill() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM, ANALOGY_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+  }
+
+  it("item 2 starts at the band top after item 1 consumed most of the band", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T10:00:00Z"));
+    stubTwoItemDrill();
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+
+    // Wait for the drill phase with fake-timer polling.
+    await act(async () => {
+      for (let i = 0; i < 200; i++) {
+        await vi.advanceTimersByTimeAsync(50);
+        if (screen.queryByTestId("pacing-timer")) break;
+      }
+    });
+    expect(screen.getByTestId("pacing-timer")).toBeInTheDocument();
+
+    // Item 1 consumes 28 of the 30 band seconds.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(28_000);
+    });
+    const before = Number(
+      screen.getByTestId("pacing-timer").getAttribute("data-pacing-seconds")
+    );
+    expect(before).toBeLessThanOrEqual(2);
+
+    // Skip item 1 → item 2 mounts.
+    act(() => {
+      (screen.getByTestId("skip-button") as HTMLButtonElement).click();
+    });
+
+    // Item 2 starts at the band top, not partially expired.
+    const after = Number(
+      screen.getByTestId("pacing-timer").getAttribute("data-pacing-seconds")
+    );
+    expect(after).toBeGreaterThan(PACING_MIN_SECONDS);
+    expect(after).toBeLessThanOrEqual(PACING_MAX_SECONDS);
+
+    // Item 2 records its own time: 5 more seconds on the clock, then submit;
+    // the completion payload's per-item time reflects the fresh window.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const completionCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const parsed = JSON.parse(String((completionCall[1] as RequestInit).body));
+    expect(parsed.answers).toHaveLength(2);
+    // Item 1: ~28s (capped by stop), item 2: ~5s — not 28s + carryover.
+    expect(parsed.answers[0].timeSpentMs).toBeGreaterThanOrEqual(27_000);
+    expect(parsed.answers[1].timeSpentMs).toBeLessThan(10_000);
+    vi.useRealTimers();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 3: analogy bridge reaches the server
+// ---------------------------------------------------------------------------
+
+describe("Analogy bridge submission (finding 3)", () => {
+  it("POSTs the bridge to /api/prep/verbal and unlocks options only after acknowledgement", async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("/api/prep/verbal") && init?.method === "POST") {
+        return Promise.resolve(jsonResponse({ recorded: { itemRefId: ANALOGY_ITEM.id, bridgeType: "cause-effect" } }));
+      }
+      if (url.includes("/api/prep/verbal")) {
+        return Promise.resolve(jsonResponse({ items: [ANALOGY_ITEM] }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(createElement(PrepVerbalDrill, { mode: "analogy" }));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+
+    // Locked before the bridge is recorded.
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).toBeDisabled();
+    }
+
+    // Selecting a bridge fires the POST.
+    act(() => {
+      (screen.getByTestId("bridge-cause-effect") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        (call) => String(call[0]).includes("/api/prep/verbal") && call[1]?.method === "POST"
+      );
+      expect(post).toBeDefined();
+    });
+    const postCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/verbal") && call[1]?.method === "POST"
+    )!;
+    const body = JSON.parse(String((postCall[1] as RequestInit).body));
+    expect(body).toEqual({
+      childId: "child-1",
+      itemRefId: ANALOGY_ITEM.id,
+      bridgeType: "cause-effect",
+    });
+
+    // Unlocked only after the acknowledgement.
+    await waitFor(() => {
+      for (const option of screen.getAllByTestId("answer-option")) {
+        expect(option).not.toBeDisabled();
+      }
+    });
+  });
+
+  it("a failed bridge POST keeps the options locked and surfaces the gate", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal") && init?.method === "POST"
+            ? jsonResponse({ error: "bad bridge" }, 400)
+            : url.includes("/api/prep/verbal")
+              ? jsonResponse({ items: [ANALOGY_ITEM] })
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "analogy" }));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+
+    act(() => {
+      (screen.getByTestId("bridge-cause-effect") as HTMLButtonElement).click();
+    });
+
+    // Options remain locked after the failed acknowledgement.
+    await waitFor(() => {
+      expect(screen.getByTestId("bridge-gate-message")).toBeInTheDocument();
+    });
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).toBeDisabled();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 4: launchers pass the assembled session
+// ---------------------------------------------------------------------------
+
+describe("Launcher hands the mix to the drill (finding 4)", () => {
+  it("requests the weekday mix with day=weekday and the weekend block with day=weekend", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        url.includes("day=weekend")
+          ? jsonResponse({ ...MIX_RESPONSE, mode: "section_block", budgetMinutes: 45 })
+          : url.includes("/api/prep/daily-mix")
+            ? jsonResponse(MIX_RESPONSE)
+            : jsonResponse({}, 404)
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    createClientMock.mockImplementation(() =>
+      makeSupabaseClient({ id: "child-1", prep_enabled: true, prep_tracks: ["ssat"], prep_weekend_minutes: 45 })
+    );
+
+    render(createElement(PrepHomeClient));
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((u) => u.includes("/api/prep/daily-mix") && u.includes("day=weekday"))).toBe(true);
+    expect(urls.some((u) => u.includes("/api/prep/daily-mix") && u.includes("day=weekend"))).toBe(true);
+  });
+
+  it("a child without a weekend target never requests day=weekend", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        url.includes("/api/prep/daily-mix")
+          ? jsonResponse(MIX_RESPONSE)
+          : jsonResponse({}, 404)
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    createClientMock.mockImplementation(() =>
+      makeSupabaseClient({ id: "child-1", prep_enabled: true, prep_tracks: ["ssat"], prep_weekend_minutes: null })
+    );
+
+    render(createElement(PrepHomeClient));
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((u) => u.includes("day=weekend"))).toBe(false);
+    expect(screen.queryByTestId("weekend-launch")).not.toBeInTheDocument();
+  });
+
+  it("launching a mix without verbal items surfaces the unsupported kind instead of opening a drill", async () => {
+    const readingOnlyMix = {
+      ...MIX_RESPONSE,
+      items: [{ kind: "reading", refId: "q-1", estimatedMinutes: 5 }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse(readingOnlyMix)
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepHomeClient));
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    act(() => {
+      (screen.getByTestId("daily-mix-launch") as HTMLAnchorElement).click();
+    });
+
+    // The launcher does not hand a plan to the drill; it names the gap. The
+    // mock dictionary may not carry the new key, so accept either the
+    // translated string or the raw key.
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(
+        alert.textContent?.includes("这类练习暂不支持") ||
+          alert.textContent?.includes("prep.home.unsupportedKind")
+      ).toBe(true);
+    });
+    expect(window.sessionStorage.getItem("prep.session-plan.v1")).toBeNull();
+  });
+
+  it("launching the daily mix writes the plan: queue, mode, and budget for the drill", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse(MIX_RESPONSE)
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepHomeClient));
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    act(() => {
+      (screen.getByTestId("daily-mix-launch") as HTMLAnchorElement).click();
+    });
+
+    const raw = window.sessionStorage.getItem("prep.session-plan.v1");
+    expect(raw).not.toBeNull();
+    const plan = JSON.parse(String(raw)) as PrepSessionPlan;
+    expect(plan.mode).toBe("daily_mix");
+    expect(plan.budgetMinutes).toBe(30);
+    expect(plan.items).toEqual(MIX_ITEMS);
+  });
+
+  it("the drill consumes exactly the plan's verbal items and starts a section_block session", async () => {
+    const planItems = [
+      { kind: "verbal" as const, refId: "0b7fd340-1111-4111-8111-111111111111", estimatedMinutes: 3 },
+      { kind: "verbal" as const, refId: "unpublished-item", estimatedMinutes: 3 },
+    ];
+    window.sessionStorage.setItem(
+      "prep.session-plan.v1",
+      JSON.stringify({ mode: "section_block", budgetMinutes: 45, items: planItems })
+    );
+    // The listing includes an extra synonym item that is NOT in the plan: the
+    // plan filter must exclude it.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({
+                items: [SYNONYM_ITEM, { ...SYNONYM_ITEM, id: "off-plan-item", stem: "off plan" }],
+              })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+
+    // Plan's verbal refs: SYNONYM_ITEM is in the plan, off-plan-item is not.
+    await waitFor(() => {
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0);
+    });
+    // Only the plan's items render (the off-plan one is filtered out).
+    expect(screen.queryByText("off plan")).not.toBeInTheDocument();
+
+    // startPrepSession dynamically imports the client module and creates its
+    // own instance; every mock invocation is tracked on createClientMock.
+    await waitFor(() => {
+      const calls = createClientMock.mock.results.map((r) => r.value?.rpc).filter(Boolean);
+      const called = calls.some((rpc: ReturnType<typeof vi.fn>) =>
+        rpc.mock.calls.some(
+          (call) =>
+            call[0] === "prep_start_session" &&
+            JSON.stringify(call[1]) ===
+              JSON.stringify({
+                p_child_id: "child-1",
+                p_session_mode: "section_block",
+                p_prep_track: "ssat",
+              })
+        )
+      );
+      expect(called).toBe(true);
+    });
+    window.sessionStorage.removeItem("prep.session-plan.v1");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 5: per-item explanations in feedback
+// ---------------------------------------------------------------------------
+
+describe("Per-item explanations in feedback (finding 5)", () => {
+  it("renders the server-sent explanation per graded item after submission", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "synonym" })
+    );
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+
+    // Before submission: no explanation is rendered anywhere.
+    expect(screen.queryByTestId("item-explanation")).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain("lucid comes from lux (light)");
+
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() => expect(screen.getByTestId("item-explanation")).toBeInTheDocument());
+    expect(screen.getByTestId("item-explanation").textContent).toContain(
+      "lucid comes from lux (light)"
+    );
+    expect(screen.getByTestId("item-correctness").textContent).toBe("✓");
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("an item without an explanation renders no explanation block", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse({
+                  ...COMPLETION_BASE,
+                  items: [
+                    {
+                      itemRefId: "0b7fd340-1111-4111-8111-111111111111",
+                      domain: "verbal_synonym",
+                      isCorrect: false,
+                      actionState: "answered",
+                      explanation: null,
+                    },
+                  ],
+                })
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() => expect(screen.getByTestId("item-correctness")).toBeInTheDocument());
+    expect(screen.queryByTestId("item-explanation")).not.toBeInTheDocument();
+    expect(screen.getByTestId("item-correctness").textContent).toBe("✗");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding 6: unknown check-in status never crashes, never success
+// ---------------------------------------------------------------------------
+
+describe("Unknown check-in status hardening (finding 6)", () => {
+  it("renders an unexpected status string as unknown in the neutral tone", () => {
+    render(
+      createElement(PrepCheckinBanner, {
+        status: "server_exploded" as never,
+      })
+    );
+    const banner = screen.getByRole("status");
+    expect(banner.getAttribute("data-checkin-status")).toBe("unknown");
+    expect(banner.textContent).not.toContain("打卡成功");
+  });
+
+  it("resolveCheckinStatus normalizes an unexpected runtime string to unknown", () => {
+    expect(
+      resolveCheckinStatus({
+        ...COMPLETION_BASE,
+        checkin: { status: "server_exploded" as never, homework_id: null },
+      })
+    ).toBe("unknown");
+  });
+
+  it("the drill feedback shows unknown (not success) for a garbage status", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse({
+                  ...COMPLETION_BASE,
+                  checkin: { status: "server_exploded", homework_id: null },
+                })
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").getAttribute("data-checkin-status")).toBe("unknown")
+    );
+    expect(screen.getByRole("status").textContent).not.toContain("打卡成功");
   });
 });

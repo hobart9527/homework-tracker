@@ -66,7 +66,22 @@ export type CompletionSummary = {
   vocabApplied: number;
 };
 
+/**
+ * One graded attempt in the completion response (073 `items` array). The
+ * explanation is the graded item's stored text, sent by the server only after
+ * grading — never part of the pre-submission listing. `explanation` is null
+ * when the item has none.
+ */
+export type CompletionItem = {
+  itemRefId: string;
+  domain: PrepDomain;
+  isCorrect: boolean;
+  actionState: PrepActionState;
+  explanation: string | null;
+};
+
 export type CompletionResponse = CompletionSummary & {
+  items?: CompletionItem[];
   checkin: {
     status: PrepCheckinStatus;
     check_in_id?: string;
@@ -98,15 +113,23 @@ export type SessionAnswer = {
   timeSpentMs: number;
 };
 
+const CHECKIN_STATUSES: readonly PrepCheckinStatus[] = [
+  "created",
+  "deduped",
+  "skipped",
+  "failed",
+];
+
 /**
- * Maps the completion response onto the honest check-in state. A response
- * without a check-in object (e.g. `already_completed` replays) is unknown —
- * never success.
+ * Maps the completion response onto the honest check-in state. Only the four
+ * known statuses pass through; anything else — a missing check-in object
+ * (e.g. `already_completed` replays) or an unexpected runtime string —
+ * normalizes to `unknown`, never success.
  */
 export function resolveCheckinStatus(
   response: CompletionResponse
 ): PrepCheckinStatus | "unknown" {
-  if (response.checkin && response.checkin.status) {
+  if (response.checkin && CHECKIN_STATUSES.includes(response.checkin.status)) {
     return response.checkin.status;
   }
   return "unknown";

@@ -493,7 +493,9 @@
         "verbal": "Verbal drill",
         "reading": "Reading drill"
       },
-      "backHome": "Back"
+      "backHome": "Back",
+      "unsupportedKind": "This practice type is not supported yet — pick another item from the mix.",
+      "sectionLauncher": "Start weekend block"
     },
     "verbal": {
       "title": "SSAT Verbal",
@@ -521,7 +523,8 @@
       "empty": "No drill items are available right now.",
       "sessionError": "Could not submit the drill. Please try again.",
       "checkinLabel": "Homework check-in",
-      "backHome": "Back"
+      "backHome": "Back",
+      "bridgeRecording": "Recording the bridge relationship…"
     },
     "vault": {
       "title": "Mistake Vault",

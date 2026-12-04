@@ -299,7 +299,15 @@ export async function completePrepSession(input: {
         error: "complete_prep_session returned no result",
       };
     }
-    return { ok: true, result: data as CompletePrepSessionResult };
+    const result = data as CompletePrepSessionResult;
+    // Defensive normalization: the frozen contract carries a per-attempt
+    // `items` review array; an RPC image that predates it yields undefined,
+    // which callers would otherwise crash on. Normalize to an empty array —
+    // never fabricate explanations the server did not send.
+    if (!Array.isArray(result.items)) {
+      result.items = [];
+    }
+    return { ok: true, result };
   }
 
   return {

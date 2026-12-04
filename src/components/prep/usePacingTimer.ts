@@ -29,8 +29,13 @@ export type PacingTimer = {
  * animated progress arc to disable, so `prefers-reduced-motion` needs no
  * special handling here — but the visual consumer must not add non-essential
  * animation on top (see PrepVerbalDrill).
+ *
+ * The `resetKey` (the item's ref id) restarts the clock whenever the item
+ * changes: elapsed, expired, and the cached stop value all reset, so each
+ * item starts at the band top and `stop()` returns that item's own fresh
+ * elapsed time — never the previous item's.
  */
-export function usePacingTimer(running: boolean): PacingTimer {
+export function usePacingTimer(running: boolean, resetKey?: string): PacingTimer {
   const [secondsLeft, setSecondsLeft] = useState(PACING_BAND_SECONDS);
   const [expired, setExpired] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -57,6 +62,38 @@ export function usePacingTimer(running: boolean): PacingTimer {
     const interval = window.setInterval(tick, 250);
     return () => window.clearInterval(interval);
   }, [running]);
+
+  // Item identity change: reset the clock even while still running. The
+  // running effect above only re-runs when `running` flips, so the reset has
+  // to restart the interval here as well.
+  useEffect(() => {
+    if (resetKey === undefined) return;
+    setSecondsLeft(PACING_BAND_SECONDS);
+    setExpired(false);
+    setElapsedMs(0);
+    stoppedMsRef.current = null;
+    if (!running) {
+      startedAtRef.current = null;
+      return;
+    }
+    startedAtRef.current = Date.now();
+
+    const tick = () => {
+      if (startedAtRef.current == null) return;
+      const elapsed = Date.now() - startedAtRef.current;
+      setElapsedMs(elapsed);
+      const left = Math.max(0, PACING_BAND_SECONDS - Math.floor(elapsed / 1000));
+      setSecondsLeft(left);
+      if (left === 0) {
+        setExpired(true);
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 250);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   const stop = useCallback(() => {
     if (stoppedMsRef.current != null) return stoppedMsRef.current;

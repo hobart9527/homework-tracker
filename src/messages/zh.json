@@ -493,7 +493,9 @@
         "verbal": "语文练习",
         "reading": "阅读练习"
       },
-      "backHome": "返回"
+      "backHome": "返回",
+      "unsupportedKind": "这类练习暂不支持，请从每日混练选择其他项目。",
+      "sectionLauncher": "启动周末专项"
     },
     "verbal": {
       "title": "SSAT 语文练习",
@@ -521,7 +523,8 @@
       "empty": "暂时没有可练习的题目。",
       "sessionError": "练习提交失败，请重试。",
       "checkinLabel": "作业打卡",
-      "backHome": "返回"
+      "backHome": "返回",
+      "bridgeRecording": "正在记录关系桥梁…"
     },
     "vault": {
       "title": "错题本",

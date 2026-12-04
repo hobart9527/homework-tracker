@@ -39,6 +39,13 @@ const STATUS_TONES: Record<
   },
 };
 
+const KNOWN_STATUSES: readonly PrepCheckinStatus[] = [
+  "created",
+  "deduped",
+  "skipped",
+  "failed",
+];
+
 export default function PrepCheckinBanner({
   status,
 }: {
@@ -46,16 +53,26 @@ export default function PrepCheckinBanner({
 }) {
   const { t } = useTranslation();
 
-  // A missing/unknown status is not success: it renders in the neutral tone,
-  // never in the created tone.
-  const tone = status === "unknown" ? STATUS_TONES.skipped : STATUS_TONES[status];
+  // Runtime hardening (finding 6): any status outside the whitelist — a
+  // missing status or an unexpected string — renders as `unknown` in the
+  // neutral tone. Never success, never an undefined tone lookup.
+  const effectiveStatus: PrepCheckinStatus | "unknown" =
+    status === "unknown" || !KNOWN_STATUSES.includes(status)
+      ? "unknown"
+      : status;
+  const tone =
+    effectiveStatus === "unknown"
+      ? STATUS_TONES.skipped
+      : STATUS_TONES[effectiveStatus];
   const messageKey =
-    status === "unknown" ? "prep.checkin.unknown" : `prep.checkin.${status}`;
+    effectiveStatus === "unknown"
+      ? "prep.checkin.unknown"
+      : `prep.checkin.${effectiveStatus}`;
 
   return (
     <div
       role="status"
-      data-checkin-status={status}
+      data-checkin-status={effectiveStatus}
       className={`flex items-center gap-2 rounded-xl border px-4 py-3 min-h-[44px] ${tone.bg} ${tone.border} ${tone.text}`}
     >
       <span aria-hidden="true" className="font-bold">
