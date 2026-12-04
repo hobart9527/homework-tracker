@@ -2119,7 +2119,7 @@ gated("Prep RLS database probes", () => {
             "FROM public.prep_toefl_writing_prompts ORDER BY id"
         )
       );
-      expect(sorted(shown.rows.map((row) => row.id))).toEqual([...TOEFL_PROMPTS].sort());
+      expect(sorted(shown.rows)).toEqual([...TOEFL_PROMPTS].sort());
       expect(shown.rows.every((row) => row.status === "published")).toBe(true);
       expect(shown.rows.some((row) => "lecture_script" in row)).toBe(false);
     }
@@ -2158,7 +2158,7 @@ gated("Prep RLS database probes", () => {
       const visible = await withPrincipal(reader, (sql) =>
         sql("SELECT id, child_id, essay FROM public.prep_toefl_writing_submissions ORDER BY id")
       );
-      expect(sorted(visible.rows.map((row) => row.id)), reader).toEqual(expected);
+      expect(sorted(visible.rows), reader).toEqual(expected);
     }
 
     // Control: both rows exist and the service role sees them.
@@ -2167,7 +2167,7 @@ gated("Prep RLS database probes", () => {
         [TOEFL_A1, TOEFL_B1],
       ])
     );
-    expect(sorted(service.rows.map((row) => row.id))).toEqual([TOEFL_A1, TOEFL_B1].sort());
+    expect(sorted(service.rows)).toEqual([TOEFL_A1, TOEFL_B1].sort());
 
     const anon = await withPrincipal("anon", (_sql, probe) =>
       probe("SELECT id FROM public.prep_toefl_writing_submissions")

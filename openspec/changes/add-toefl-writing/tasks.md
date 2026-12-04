@@ -35,7 +35,7 @@
 
 - [x] 4.1 T-04 Build the TOEFL writing drill UI and parent group
   - Depends on: T-03
-  - Write scope: src/app/[locale]/(prep)/prep/toefl-writing/page.tsx, src/components/prep/PrepToeflWritingDrill.tsx, src/components/prep/PrepHomeClient.tsx, src/components/parent/PrepInsightsPanel.tsx, src/app/api/prep/parent-insights/route.ts, src/messages/en.json, src/messages/zh.json, tests/unit/prep-toefl-writing-ui.test.ts, tests/unit/prep-parent-insights-writing.test.ts
+  - Write scope: src/app/[locale]/(prep)/prep/toefl-writing/page.tsx, src/components/prep/PrepToeflWritingDrill.tsx, src/components/prep/PrepHomeClient.tsx, src/components/parent/PrepInsightsPanel.tsx, src/components/parent/prepParentClient.ts, src/app/api/prep/parent-insights/route.ts, src/messages/en.json, src/messages/zh.json, tests/unit/prep-toefl-writing-ui.test.ts, tests/unit/prep-parent-insights-writing.test.ts, tests/unit/prep-parent-insights.test.tsx
   - Entry: `/prep/toefl-writing` in the Prep shell
   - Verify with: npx vitest run tests/unit/prep-toefl-writing-ui.test.ts tests/unit/prep-parent-insights-writing.test.ts
   - Scenarios: SCEN-PTW-20, SCEN-PTW-21, SCEN-PTW-22
