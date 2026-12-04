@@ -1321,6 +1321,96 @@ export type Database = {
         }
         Relationships: []
       }
+      prep_writing_prompts: {
+        Row: {
+          created_at: string
+          genre: string
+          id: string
+          prompt: string
+          slug: string
+          status: string
+          title: string
+        }
+        Insert: {
+          created_at?: string
+          genre: string
+          id?: string
+          prompt: string
+          slug: string
+          status?: string
+          title: string
+        }
+        Update: {
+          created_at?: string
+          genre?: string
+          id?: string
+          prompt?: string
+          slug?: string
+          status?: string
+          title?: string
+        }
+        Relationships: []
+      }
+      prep_writing_submissions: {
+        Row: {
+          child_id: string
+          created_at: string
+          duration_seconds: number
+          essay: string
+          feedback: Json | null
+          graded_at: string | null
+          id: string
+          prompt_id: string
+          rubric: Json | null
+          status: string
+          updated_at: string
+          word_count: number
+        }
+        Insert: {
+          child_id: string
+          created_at?: string
+          duration_seconds?: number
+          essay: string
+          feedback?: Json | null
+          graded_at?: string | null
+          id?: string
+          prompt_id: string
+          rubric?: Json | null
+          status?: string
+          updated_at?: string
+          word_count: number
+        }
+        Update: {
+          child_id?: string
+          created_at?: string
+          duration_seconds?: number
+          essay?: string
+          feedback?: Json | null
+          graded_at?: string | null
+          id?: string
+          prompt_id?: string
+          rubric?: Json | null
+          status?: string
+          updated_at?: string
+          word_count?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_writing_submissions_child_id_fkey"
+            columns: ["child_id"]
+            isOneToOne: false
+            referencedRelation: "children"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "prep_writing_submissions_prompt_id_fkey"
+            columns: ["prompt_id"]
+            isOneToOne: false
+            referencedRelation: "prep_writing_prompts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       reading_article_illustrations: {
         Row: {
           article_id: string

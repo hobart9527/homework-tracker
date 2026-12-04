@@ -2,7 +2,7 @@
 
 Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not push, do not apply the migration to any database, do not touch production. Real LLM calls are out of scope; tests inject `fetch`.
 
-- [ ] 1.1 T-01 Schema, seeded prompts, and RLS
+- [x] 1.1 T-01 Schema, seeded prompts, and RLS
   - Depends on: none
   - Write scope: `supabase/migrations/076_ssat_writing.sql`, `src/lib/supabase/types.ts`, `tests/unit/prep-rls-policies.test.ts`
   - Entry: `supabase/migrations/076_ssat_writing.sql`

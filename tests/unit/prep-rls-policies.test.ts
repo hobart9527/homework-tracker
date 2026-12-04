@@ -23,12 +23,14 @@ const profiles = readMigration("072_reading_exam_profiles.sql");
 const completion = readMigration("073_prep_session_completion.sql");
 const quantitative = readMigration("074_quantitative_studio.sql");
 const listening = readMigration("075_toefl_listening_lab.sql");
+const writing = readMigration("076_ssat_writing.sql");
 const prepMigrations = [
   ["071", core],
   ["072", profiles],
   ["073", completion],
   ["074", quantitative],
   ["075", listening],
+  ["076", writing],
 ] as const;
 
 const CHILD_OWNED_TABLES = ["prep_vocab_cards", "prep_sessions", "prep_item_attempts", "prep_mistakes"];
@@ -728,5 +730,116 @@ describe("Listening curriculum protects transcripts and keys (075)", () => {
     expect(listening).toContain("'0f000000-0000-4000-8000-000000000001'");
     expect(listening).toContain("'0f000000-0000-4000-8000-000000000011'");
     expect(nonIdempotentStatements(listening)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 076: SSAT writing prompts and private submissions (SCEN-WRITE-01, 03)
+// ---------------------------------------------------------------------------
+
+describe("SSAT writing prompts are a published-only catalog (076)", () => {
+  const policies = parsePolicies(writing).filter(
+    (policy) => policy.table === "prep_writing_prompts"
+  );
+
+  it("enables RLS and exposes only published rows to authenticated callers", () => {
+    expect(writing).toContain(
+      "ALTER TABLE public.prep_writing_prompts ENABLE ROW LEVEL SECURITY;"
+    );
+    expect(policies.map((policy) => [policy.command, policy.name.split(" ")[0]])).toEqual([
+      ["SELECT", "Authenticated"],
+      ["ALL", "Service"],
+    ]);
+    const published = policies.find((policy) => policy.command === "SELECT");
+    expect(published?.using).toBe("status = 'published'");
+    expect(published?.guarded).toBe(true);
+    expect(unconditionalPolicies(writing)).toEqual([]);
+  });
+
+  it("grants the prompt columns to authenticated callers and no write path", () => {
+    const grants = grantsOn(writing, "TABLE public.prep_writing_prompts");
+    expect(grants).toEqual([
+      "REVOKE ALL ON TABLE public.prep_writing_prompts FROM PUBLIC, anon, authenticated;",
+      "GRANT SELECT (id, slug, genre, title, prompt, status, created_at) ON TABLE public.prep_writing_prompts TO authenticated;",
+    ]);
+    expect(grants.some((line) => /^GRANT (INSERT|UPDATE|DELETE)/.test(line))).toBe(false);
+  });
+
+  it("seeds three published prompts with fixed ids", () => {
+    const promptIds = [
+      ...writing.matchAll(/'(0e000000-0000-4000-8000-00000000000[1-3])'/g),
+    ].map((match) => match[1]);
+    expect([...new Set(promptIds)]).toHaveLength(3);
+    expect(writing).toContain("ON CONFLICT DO NOTHING");
+    expect((writing.match(/'published'/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("SSAT writing submissions are private and server-graded (076)", () => {
+  const policies = parsePolicies(writing).filter(
+    (policy) => policy.table === "prep_writing_submissions"
+  );
+
+  it("enables RLS in the creating migration", () => {
+    expect(writing).toContain(
+      "ALTER TABLE public.prep_writing_submissions ENABLE ROW LEVEL SECURITY;"
+    );
+    expect(writing.indexOf("CREATE TABLE IF NOT EXISTS public.prep_writing_submissions (")).toBeLessThan(
+      writing.indexOf("ALTER TABLE public.prep_writing_submissions ENABLE ROW LEVEL SECURITY;")
+    );
+  });
+
+  it("gives the table own-child read, household-parent read, own-child insert and service-role policies", () => {
+    expect(policies.map((policy) => [policy.command, policy.name.split(" ")[0]])).toEqual([
+      ["SELECT", "Child"],
+      ["SELECT", "Parent"],
+      ["INSERT", "Child"],
+      ["ALL", "Service"],
+    ]);
+    for (const policy of policies) expect(policy.guarded).toBe(true);
+
+    const selects = policies.filter((policy) => policy.command === "SELECT");
+    expect(selects.map((policy) => policy.using)).toEqual([CHILD_OWNER, PARENT_OWNER]);
+    expect(policies.find((policy) => policy.command === "INSERT")?.withCheck).toBe(CHILD_OWNER);
+    expect(policies.find((policy) => policy.command === "ALL")).toMatchObject({
+      using: SERVICE_ROLE,
+      withCheck: SERVICE_ROLE,
+    });
+    expect(unconditionalPolicies(writing)).toEqual([]);
+  });
+
+  it("never grants a client UPDATE or DELETE, so grading columns stay server-owned", () => {
+    const grants = grantsOn(writing, "TABLE public.prep_writing_submissions");
+    expect(grants).toEqual([
+      "REVOKE ALL ON TABLE public.prep_writing_submissions FROM PUBLIC, anon, authenticated;",
+      "GRANT SELECT (id, child_id, prompt_id, essay, word_count, duration_seconds, status, rubric, feedback, graded_at, created_at, updated_at) ON TABLE public.prep_writing_submissions TO authenticated;",
+      "GRANT INSERT (child_id, prompt_id, essay, word_count, duration_seconds) ON TABLE public.prep_writing_submissions TO authenticated;",
+    ]);
+    expect(grants.some((line) => /^GRANT (UPDATE|DELETE)/.test(line))).toBe(false);
+    // The INSERT grant must not let a client claim a status or a score.
+    const insertGrant = grants.find((line) => line.startsWith("GRANT INSERT")) ?? "";
+    for (const column of ["status", "rubric", "feedback", "graded_at"]) {
+      expect(insertGrant, column).not.toContain(column);
+    }
+  });
+
+  it("keeps anon out of both writing tables", () => {
+    const anonGrants = [
+      ...stripSqlComments(writing).matchAll(/^GRANT .*\bTO\b.*\banon\b.*$/gm),
+    ].map((match) => match[0]);
+    expect(anonGrants).toEqual([]);
+  });
+
+  it("stores a rubric only with a graded status", () => {
+    expect(writing).toContain("CHECK (status IN ('grading', 'graded', 'grading_unavailable', 'grading_failed'))");
+    expect(writing).toContain("status = 'graded' AND rubric IS NOT NULL AND feedback IS NOT NULL AND graded_at IS NOT NULL");
+    expect(writing).toContain("status <> 'graded' AND rubric IS NULL AND feedback IS NULL AND graded_at IS NULL");
+    // The 25-minute limit plus 60 seconds of grace is a database cap too.
+    expect(writing).toContain("duration_seconds >= 0 AND duration_seconds <= 1560");
+    expect(writing).toContain("char_length(essay) > 0 AND char_length(essay) <= 12000");
+  });
+
+  it("is re-runnable and additive", () => {
+    expect(nonIdempotentStatements(writing)).toEqual([]);
   });
 });
