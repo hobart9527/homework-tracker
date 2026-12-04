@@ -14,6 +14,7 @@ export interface QuizViewQuestion {
   hint?: string;
   explanation?: string;
   correct_answer?: string;
+  evidence_span?: { paragraph_index: number; quote: string } | null;
 }
 
 interface QuizViewProps {
@@ -21,6 +22,8 @@ interface QuizViewProps {
   articleId: string;
   childId: string;
   assignmentId?: string | null;
+  /** Passage paragraphs for evidence-span review highlighting (SCEN-READ-09). */
+  passageParagraphs?: string[];
   onComplete: (result: {
     score: number;
     total: number;
@@ -55,6 +58,11 @@ const typeLabels: Record<string, string> = {
   inference: "推理题",
   vocabulary: "词汇题",
   sequence: "排序题",
+  tone_attitude: "态度题",
+  literary_device: "修辞题",
+  insert_text: "插入题",
+  negative_factual: "否定事实题",
+  prose_summary: "摘要题",
 };
 
 /* ── Circular progress ring ── */
@@ -247,6 +255,42 @@ function OptionButton({
   );
 }
 
+/* ── Evidence span highlight (SCEN-READ-09/10) ──
+   Renders the passage paragraph containing the evidence anchor with the
+   quoted span highlighted. Returns null when the anchor or paragraph is
+   missing, so questions without evidence render normally. */
+function EvidenceHighlight({
+  evidence,
+  passageParagraphs,
+}: {
+  evidence: { paragraph_index: number; quote: string };
+  passageParagraphs?: string[];
+}) {
+  const paragraph = passageParagraphs?.[evidence.paragraph_index];
+  if (!paragraph) return null;
+  const idx = paragraph.toLowerCase().indexOf(evidence.quote.toLowerCase());
+  if (idx < 0) return null;
+  return (
+    <div
+      className="text-sm text-ink-600 bg-honey-50 rounded-lg p-3 mt-2"
+      data-testid="evidence-review"
+    >
+      <p className="text-xs font-bold text-honey-700 mb-1">原文依据</p>
+      <p className="leading-relaxed">
+        {paragraph.slice(0, idx)}
+        <mark
+          data-testid="evidence-highlight"
+          className="bg-amber-200/70 rounded-sm"
+          style={{ boxShadow: "0 0 0 1px rgba(251, 191, 36, 0.5)" }}
+        >
+          {paragraph.slice(idx, idx + evidence.quote.length)}
+        </mark>
+        {paragraph.slice(idx + evidence.quote.length)}
+      </p>
+    </div>
+  );
+}
+
 /* ── Quiz result item (per-question breakdown) ── */
 function QuizResultItem({
   index,
@@ -254,12 +298,14 @@ function QuizResultItem({
   answer,
   correctAnswer,
   explanation,
+  passageParagraphs,
 }: {
   index: number;
   question: QuizViewQuestion;
   answer: { selected: string; correct: boolean } | undefined;
   correctAnswer?: string;
   explanation?: string;
+  passageParagraphs?: string[];
 }) {
   const isCorrect = answer?.correct ?? false;
   const childAnswerText =
@@ -323,6 +369,14 @@ function QuizResultItem({
           {explanation}
         </div>
       )}
+
+      {/* Evidence span highlight — only when the question carries one */}
+      {question.evidence_span && (
+        <EvidenceHighlight
+          evidence={question.evidence_span}
+          passageParagraphs={passageParagraphs}
+        />
+      )}
     </div>
   );
 }
@@ -333,6 +387,7 @@ export function QuizView({
   articleId,
   childId,
   assignmentId,
+  passageParagraphs,
   onComplete,
 }: QuizViewProps) {
   const router = useRouter();
@@ -718,6 +773,7 @@ export function QuizView({
                   answer={answer}
                   correctAnswer={correctAnswer}
                   explanation={explanation}
+                  passageParagraphs={passageParagraphs}
                 />
               );
             })}

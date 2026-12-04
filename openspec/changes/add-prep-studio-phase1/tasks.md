@@ -46,7 +46,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 4. t3-reading-dual-track-upgrade (Shared Reading Bridge)
 
-- [ ] PREP-4: t3-reading-dual-track-upgrade — Passage Profile adapter, exam question types, evidence review, WPM, English lookup, legacy vocabulary, quiz ownership
+- [x] PREP-4: t3-reading-dual-track-upgrade — Passage Profile adapter, exam question types, evidence review, WPM, English lookup, legacy vocabulary, quiz ownership
+  - Done: source=ac49172 review=worker
   - Depends on: PREP-1
   - Reads: src/app/[locale]/(reader)/reading/[id]/page.tsx, tests/unit/standards.test.ts, tests/unit/reading-content-generator.test.ts
   - Write scope: config/reading-standards.json, src/lib/reading/types.ts, src/lib/reading/standards.ts, src/lib/reading/content-generator.ts, src/lib/reading/route-analyzer.ts, src/components/reading/ArticleReader.tsx, src/components/reading/QuizView.tsx, src/components/reading/VocabularyCollection.tsx, src/app/[locale]/(reader)/reading/[id]/page.tsx, src/app/api/reading/quiz/submit/route.ts, src/app/api/reading/articles/[id]/route.ts, tests/unit/reading-exam-profiles.test.ts, tests/unit/reading-exam-reader.test.tsx, tests/unit/reading-page-exam-profile.test.tsx, tests/unit/vocabulary-legacy-migration.test.ts, tests/unit/quiz-submit-route.test.ts

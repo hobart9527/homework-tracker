@@ -7,6 +7,21 @@ import { useToast } from "@/components/ui/Toast";
 import { useReaderTheme, resolveTheme, type FontSize } from "./ReaderThemeContext";
 import { GestureOverlay } from "./GestureOverlay";
 import { useTranslations } from "next-intl";
+import { getPassageProfileSpec, isExamPassageProfile } from "@/lib/reading/standards";
+import { saveVocabularyWord } from "./VocabularyCollection";
+import type { PassageProfile } from "@/lib/reading/types";
+
+/**
+ * Extract the sentence containing `word` from a paragraph's text — stored as
+ * the vocabulary card's context sentence (SCEN-READ-12 / SCEN-VOC-11).
+ */
+export function extractContextSentence(text: string, word: string): string | undefined {
+  if (!text || !word) return undefined;
+  const sentences = text.split(/(?<=[.!?。！？；])\s*/).filter((s) => s.trim());
+  const hit = sentences.find((s) => s.toLowerCase().includes(word.toLowerCase()));
+  const picked = (hit ?? text).trim();
+  return picked || undefined;
+}
 
 export interface ArticleReaderArticle {
   id: string;
@@ -24,6 +39,7 @@ export interface ArticleReaderArticle {
     translation: string;
   };
   language?: "zh" | "en";
+  passageProfile?: PassageProfile;
   illustrations?: Array<{
     paragraph_index: number;
     image_url: string;
@@ -77,6 +93,10 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
     definition?: string | null;
     pinyin?: string | null;
     loading?: boolean;
+    failed?: boolean;
+    contextSentence?: string;
+    saved?: boolean;
+    saveFailed?: boolean;
   } | null>(null);
   const dictAbortRef = useRef<AbortController | null>(null);
   const [isLandscape, setIsLandscape] = useState(false);
@@ -463,6 +483,27 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
   const contentRef = useRef<HTMLDivElement>(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
 
+  // Exam Passage Profiles (ssat_passage / toefl_passage) render the whole
+  // passage on one page — no chapter/paged navigation (SCEN-READ-07).
+  const passageProfileSpec = useMemo(
+    () => getPassageProfileSpec(isExamPassageProfile(article.passageProfile) ? (article.passageProfile as PassageProfile) : "general_ib"),
+    [article.passageProfile]
+  );
+  const singlePageExam = isExamPassageProfile(article.passageProfile) && passageProfileSpec.singlePage;
+  const wpmTarget = singlePageExam ? passageProfileSpec.wpmTarget : null;
+
+  // Advisory WPM pacing indicator state (SCEN-READ-11). Purely informational:
+  // it never gates reading, navigation, or quiz submission.
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  useEffect(() => {
+    if (!wpmTarget) return;
+    const interval = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
+    return () => clearInterval(interval);
+  }, [wpmTarget]);
+  const currentWpm = wpmTarget && elapsedSeconds >= 5
+    ? Math.round(article.wordCount / (elapsedSeconds / 60))
+    : null;
+
   // --- Measurement-based pagination ---
   const [paragraphHeights, setParagraphHeights] = useState<number[]>([]);
   const [measured, setMeasured] = useState(false);
@@ -501,6 +542,7 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
   }, [measured]);
 
   const pageBreaks = useMemo(() => {
+    if (singlePageExam) return [0];
     if (!measured || paragraphHeights.length === 0) return [0];
 
     const innerPadding = 48;
@@ -529,7 +571,7 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
     }
 
     return breaks;
-  }, [measured, paragraphHeights, contentContainerHeight]);
+  }, [measured, paragraphHeights, contentContainerHeight, singlePageExam]);
 
   const totalPages = pageBreaks.length;
 
@@ -691,11 +733,17 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
       // Bail if only whitespace/punctuation
       if (!/[一-龥a-zA-Z]/.test(word)) return;
 
+      // Capture the sentence containing the tapped word for vocabulary cards
+      const paragraphText =
+        (e.target as HTMLElement | null)?.closest?.("p")?.textContent ?? "";
+      const contextSentence = extractContextSentence(paragraphText, word);
+
       setDictLookup({
         word,
         x: e.clientX,
         y: e.clientY,
         loading: true,
+        contextSentence,
       });
 
       // Fetch definition from dictionary API
@@ -721,8 +769,41 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
                 : prev
             );
           });
+      } else if (isExamPassageProfile(article.passageProfile)) {
+        // English tap-to-lookup in exam passages (SCEN-READ-12/13): resolve
+        // via the dictionary endpoint with the English selector; an
+        // unresolvable word surfaces an explicit failure state — never a
+        // silent empty panel.
+        fetch(`/api/reading/dictionary?word=${encodeURIComponent(word)}&lang=en`, {
+          signal: abort.signal,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (abort.signal.aborted) return;
+            const definition = data?.definition ?? data?.definitionEn ?? null;
+            setDictLookup((prev) =>
+              prev?.word === word
+                ? {
+                    ...prev,
+                    definition,
+                    pinyin: data?.phonetic ?? data?.pinyin ?? null,
+                    loading: false,
+                    failed: !data || definition == null,
+                  }
+                : prev
+            );
+          })
+          .catch((err) => {
+            if (err.name === "AbortError") return;
+            setDictLookup((prev) =>
+              prev?.word === word
+                ? { ...prev, definition: null, pinyin: null, loading: false, failed: true }
+                : prev
+            );
+          });
       } else {
-        // English word lookup — could use a separate API, for now just show the word
+        // English word lookup outside exam profiles — unchanged legacy
+        // behavior: show the word without a dictionary fetch.
         setDictLookup((prev) =>
           prev?.word === word
             ? { ...prev, loading: false }
@@ -730,7 +811,28 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
         );
       }
     }
-  }, []);
+  }, [article.passageProfile]);
+
+  // Save the tapped word to the child's vocabulary cards with the source
+  // article and context sentence (SCEN-READ-12 / SCEN-VOC-04).
+  const handleSaveWord = useCallback(async () => {
+    if (!dictLookup || dictLookup.saved) return;
+    try {
+      const ok = await saveVocabularyWord({
+        word: dictLookup.word,
+        language: /[一-龥]/.test(dictLookup.word) ? "zh" : "en",
+        articleId: article.id,
+        contextSentence: dictLookup.contextSentence,
+      });
+      setDictLookup((prev) =>
+        prev ? { ...prev, saved: ok, saveFailed: !ok } : prev
+      );
+    } catch {
+      setDictLookup((prev) =>
+        prev ? { ...prev, saved: false, saveFailed: true } : prev
+      );
+    }
+  }, [dictLookup, article.id]);
 
   const handleTTS = useCallback(() => {
     if (!window.speechSynthesis) return;
@@ -1057,10 +1159,22 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
           <span>{t("reading.articleReader.backHome")}</span>
         </button>
 
-        {/* Center: Page indicator */}
+        {/* Center: Page indicator (hidden in single-page exam layout) */}
         {totalPages > 1 && (
           <span className="text-base font-medium" style={{ color: "var(--reader-text-muted)" }}>
             {currentPage + 1} / {totalPages}
+          </span>
+        )}
+
+        {/* Advisory WPM pacing indicator — exam passages only (SCEN-READ-11).
+            Informational only: never blocks reading or quiz submission. */}
+        {wpmTarget != null && (
+          <span
+            data-testid="wpm-indicator"
+            className="text-xs font-medium rounded-full px-2 py-0.5"
+            style={{ color: "var(--reader-text-muted)", border: "1px solid var(--reader-border)" }}
+          >
+            {currentWpm != null ? `${currentWpm} WPM · 目标 ${wpmTarget}` : `目标 ${wpmTarget} WPM`}
           </span>
         )}
 
@@ -1143,11 +1257,35 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
             </div>
           )}
 
+          {/* Explicit lookup failure — no silent empty panel (SCEN-READ-13) */}
+          {!dictLookup.loading && dictLookup.failed && (
+            <div className="text-xs mt-1" data-testid="dict-lookup-failure" style={{ color: "var(--reader-text-muted)" }}>
+              无法查询该单词，请稍后重试
+            </div>
+          )}
+
           {/* No definition found */}
-          {!dictLookup.loading && dictLookup.definition == null && (
+          {!dictLookup.loading && !dictLookup.failed && dictLookup.definition == null && (
             <div className="text-xs mt-1" style={{ color: "var(--reader-text-muted)" }}>
               未找到释义
             </div>
+          )}
+
+          {/* Save word to vocabulary cards — exam passages (SCEN-READ-12) */}
+          {!dictLookup.loading && isExamPassageProfile(article.passageProfile) && /^[a-zA-Z]/.test(dictLookup.word) && (
+            <button
+              type="button"
+              data-testid="dict-save"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleSaveWord();
+              }}
+              disabled={dictLookup.saved}
+              className="mt-2 w-full rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-60"
+              style={{ backgroundColor: "var(--reader-accent)" }}
+            >
+              {dictLookup.saved ? "已收藏" : dictLookup.saveFailed ? "收藏失败，点击重试" : "收藏单词"}
+            </button>
           )}
         </div>
       )}
@@ -1218,6 +1356,7 @@ export const ArticleReader = forwardRef<ArticleReaderRef, ArticleReaderProps>(fu
         {/* Page content with transition */}
         <div
           ref={containerRef}
+          data-layout={singlePageExam ? "exam-single-page" : "paged"}
           className={`h-[calc(100dvh-44px-56px)] overflow-y-auto hide-scrollbar px-8 py-6 ${isTransitioning ? 'page-transition' : 'page-transition-enter'}`}
         >
           <div

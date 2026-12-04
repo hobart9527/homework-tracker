@@ -84,6 +84,30 @@
     "sequence":    { "bloom": "synthesize",  "criticalThinking": true,  "en": "sequence",    "zh": "sequence",    "prompt_en": "ask how events connect, build, or synthesize ideas",      "prompt_zh": "考察事件关联、承接或综合" },
     "vocabulary":  { "bloom": "literal",     "criticalThinking": false, "en": "vocabulary",  "zh": "vocabulary",  "prompt_en": "ask about word meaning or usage in context",              "prompt_zh": "考察词义或语境用法" }
   },
+  "passageProfiles": {
+    "_comment": "Passage Profile presets (SCEN-READ-01..16). general_ib preserves the legacy chaptered reader; ssat_passage/toefl_passage select the single-page exam layout with exam question types and advisory WPM pacing.",
+    "general_ib": {
+      "label": "General IB",
+      "wordCount": null,
+      "questionTypes": ["main_idea", "detail", "inference", "vocabulary", "sequence"],
+      "singlePage": false,
+      "wpmTarget": null
+    },
+    "ssat_passage": {
+      "label": "SSAT Passage",
+      "wordCount": { "min": 250, "max": 400 },
+      "questionTypes": ["main_idea", "detail", "inference", "vocabulary", "sequence", "tone_attitude", "literary_device", "negative_factual"],
+      "singlePage": true,
+      "wpmTarget": 150
+    },
+    "toefl_passage": {
+      "label": "TOEFL Passage",
+      "wordCount": { "min": 650, "max": 750 },
+      "questionTypes": ["main_idea", "detail", "inference", "vocabulary", "sequence", "tone_attitude", "insert_text", "negative_factual", "prose_summary"],
+      "singlePage": true,
+      "wpmTarget": 160
+    }
+  },
   "ibThemes": {
     "T1": { "name": "Who we are", "description": "Identity, relationships, well-being" },
     "T2": { "name": "Where we are in place and time", "description": "History, civilization, geography" },

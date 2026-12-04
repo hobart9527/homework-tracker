@@ -16,9 +16,12 @@ import {
   getQuestionTypeMap,
   coerceQuestionType,
   getIBFrameworkByGrade,
+  getPassageProfileSpec,
+  validatePassageWordCount,
+  isExamPassageProfile,
 } from "./standards";
 import { parseJsonWithRecovery } from "./json-recovery";
-import type { GeneratedArticle, GeneratedQuestion, ArticleChapter } from "./types";
+import type { GeneratedArticle, GeneratedQuestion, ArticleChapter, EvidenceSpan, GenerationRoute, PassageProfile, VocabTierFocus } from "./types";
 
 let _openai: OpenAI | null = null;
 /** True when using MiniMax API directly (no proxy). */
@@ -133,6 +136,76 @@ export interface GenerateReadingOptions {
   route?: "A" | "B" | "C";
   ibTheme?: string;
   textType?: string;
+  // Exam Passage Profile request (migration 072). When set, the generated
+  // article records the profile, the route used, and the Beck vocabulary
+  // tier focus (SCEN-READ-15).
+  passageProfile?: PassageProfile;
+  vocabTierFocus?: VocabTierFocus;
+}
+
+/**
+ * Resolve the Beck vocabulary tier focus for a generation request.
+ * Explicit `vocabTierFocus` wins; otherwise exam profiles imply a tier
+ * (SSAT → tier_2, TOEFL → tier_3). general_ib stays untagged.
+ */
+export function resolveVocabTierFocus(opts: {
+  passageProfile?: PassageProfile;
+  vocabTierFocus?: VocabTierFocus;
+}): VocabTierFocus | undefined {
+  if (opts.vocabTierFocus) return opts.vocabTierFocus;
+  if (opts.passageProfile === "ssat_passage") return "tier_2";
+  if (opts.passageProfile === "toefl_passage") return "tier_3";
+  return undefined;
+}
+
+/** Effective generation route when the caller did not pin one. */
+function effectiveRoute(opts: GenerateReadingOptions): GenerationRoute {
+  if (opts.route) return opts.route;
+  return opts.sourceText && opts.sourceText.trim().length >= 50 ? "B" : "C";
+}
+
+// ---------------------------------------------------------------------------
+// Passage Profile generation bands (SCEN-READ-03/04)
+// ---------------------------------------------------------------------------
+
+/**
+ * Profile word-count band that overrides the grade-level band for prompt
+ * generation, mirroring `decideRoute` (profile band replaces grade band).
+ * Returns null for general_ib / unset profiles — those keep the grade band
+ * and every existing prompt unchanged (SCEN-READ-16).
+ */
+function getProfileWordCountBand(
+  opts: GenerateReadingOptions
+): { min: number; max: number } | null {
+  if (!opts.passageProfile || opts.passageProfile === "general_ib") return null;
+  return getPassageProfileSpec(opts.passageProfile).wordCountRange;
+}
+
+/**
+ * Validate the ACTUAL generated length against the requested profile band on
+ * every return path (SCEN-READ-03/04). general_ib has no profile band and
+ * always passes, keeping general articles on their previous contract.
+ * Out-of-band exam output is REJECTED — never silently returned.
+ */
+function validateGeneratedPassageBand(
+  opts: GenerateReadingOptions,
+  article: { content: string; word_count: number; chapters?: Array<{ word_count: number }> }
+): void {
+  if (!opts.passageProfile || opts.passageProfile === "general_ib") return;
+  // Count the actual output, not the LLM-reported word_count: chapters sum
+  // when chapterized, otherwise count from the content string. Language is
+  // taken from the request opts (GeneratedArticle carries no language field).
+  const actualCount = article.chapters && article.chapters.length > 0
+    ? article.chapters.reduce((s, ch) => s + (ch.word_count || 0), 0)
+    : opts.language === "zh"
+      ? (article.content.match(/[一-鿿]/g) || []).length
+      : article.content.split(/\s+/).filter(Boolean).length;
+  const result = validatePassageWordCount(opts.passageProfile, actualCount);
+  if (!result.ok) {
+    throw new Error(
+      `[passage-band] generated ${opts.passageProfile} passage rejected: ${result.reason}`
+    );
+  }
 }
 
 export interface LocalGeneratedIllustration {
@@ -242,9 +315,11 @@ function buildGradePromptEn(options: GenerateReadingOptions, grade: number): str
   const lang = options.language || "en";
 
   const enStd = getEnglishStandard(grade);
+  // Profile band overrides the grade band (SCEN-READ-03/04), like decideRoute.
+  const profileBand = getProfileWordCountBand(options);
   const std = {
-    wordCountMin: getWordCountRange(lang, grade).min,
-    wordCountMax: getWordCountRange(lang, grade).max,
+    wordCountMin: profileBand?.min ?? getWordCountRange(lang, grade).min,
+    wordCountMax: profileBand?.max ?? getWordCountRange(lang, grade).max,
     questionCount: getTotalQuestionCount(grade, lang),
     ...getBloomDistribution(grade, lang),
     ...getSyntaxDistribution(grade, lang),
@@ -379,9 +454,11 @@ function buildGradePromptZh(options: GenerateReadingOptions, grade: number): str
   const textType = options.textType ?? "fiction";
 
   const zhStd = getChineseStandard(grade);
+  // Profile band overrides the grade band (SCEN-READ-03/04), like decideRoute.
+  const profileBand = getProfileWordCountBand(options);
   const std = {
-    charCountMin: getWordCountRange(lang, grade).min,
-    charCountMax: getWordCountRange(lang, grade).max,
+    charCountMin: profileBand?.min ?? getWordCountRange(lang, grade).min,
+    charCountMax: profileBand?.max ?? getWordCountRange(lang, grade).max,
     questionCount: getTotalQuestionCount(grade, lang),
     ...getBloomDistribution(grade, lang),
     ...getSyntaxDistribution(grade, lang),
@@ -684,7 +761,8 @@ export function buildChinesePrompt(options: GenerateReadingOptions): string {
 function buildEnglishRouteBPrompt(options: GenerateReadingOptions): string {
   const effectiveGrade = deriveEffectiveGrade(options);
   const lang = options.language || "en";
-  const enRange = getWordCountRange("en", effectiveGrade);
+  // Profile band overrides the grade band (SCEN-READ-03/04), like decideRoute.
+  const enRange = getProfileWordCountBand(options) ?? getWordCountRange("en", effectiveGrade);
   const targetWords = Math.round((enRange.min + enRange.max) / 2);
   const wordLimit = `${enRange.min}-${enRange.max} words (target ~${targetWords} words)`;
   const questionCount = getTotalQuestionCount(effectiveGrade, lang);
@@ -719,7 +797,8 @@ Return STRICT JSON (same format as the standard prompt): {title, content, summar
 function buildChineseRouteBPrompt(options: GenerateReadingOptions): string {
   const effectiveGrade = deriveEffectiveGrade(options);
   const lang = "zh";
-  const zhRange = getWordCountRange("zh", effectiveGrade);
+  // Profile band overrides the grade band (SCEN-READ-03/04), like decideRoute.
+  const zhRange = getProfileWordCountBand(options) ?? getWordCountRange("zh", effectiveGrade);
   const targetChars = Math.round((zhRange.min + zhRange.max) / 2);
   const charLimit = `${zhRange.min}-${zhRange.max}字（目标约${targetChars}字）`;
   const questionCount = getTotalQuestionCount(effectiveGrade, lang);
@@ -1005,6 +1084,15 @@ export function normalizeQuestionOptions(
   return { options: normalized, correct_answer: correctAnswer };
 }
 
+export function normalizeEvidenceSpan(raw: unknown): EvidenceSpan | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const idx = Number(obj.paragraph_index);
+  const quote = typeof obj.quote === "string" ? obj.quote.trim() : "";
+  if (!Number.isInteger(idx) || idx < 0 || !quote) return null;
+  return { paragraph_index: idx, quote };
+}
+
 export function normalizeQuestions(result: Record<string, unknown>): GeneratedQuestion[] {
   const raw = result.questions;
   if (!Array.isArray(raw)) return [];
@@ -1031,6 +1119,7 @@ export function normalizeQuestions(result: Record<string, unknown>): GeneratedQu
         difficulty: Number(q.difficulty) || 3,
         hint: typeof q.hint === "string" ? q.hint : undefined,
         explanation: typeof q.explanation === "string" ? q.explanation : undefined,
+        evidence_span: normalizeEvidenceSpan(q.evidence_span),
       };
     });
 }
@@ -1507,21 +1596,29 @@ async function generateChapterizedContent(
   const fullContent = chapters.map((ch) => ch.content).join("\n\n");
   const totalWordCount = chapters.reduce((s, ch) => s + ch.word_count, 0);
 
+  const article: GeneratedArticle = {
+    title: articleTitle,
+    content: fullContent,
+    summary: chapters[0]?.summary || "",
+    word_count: totalWordCount,
+    estimated_minutes: Math.max(1, Math.round(totalWordCount / (lang === "en" ? 100 : 80))),
+    difficulty: grade >= 4 ? Math.min(5, grade - 1) : grade,
+    scene_description: chapters[0]?.content?.slice(0, 100) || "",
+    genre: (lang === "en" ? "informative" : "说明文") as GeneratedArticle["genre"],
+    cultural_connection: lang === "zh" ? `本文涉及${opts.category ? "「" + opts.category + "」" : "文化"}相关内容，帮助读者了解相关文化背景知识。` : undefined,
+    classical_quote: lang === "zh" ? { original: "学而不思则罔，思而不学则殆。", pinyin: "xué ér bù sī zé wǎng, sī ér bù xué zé dài.", translation: "Learning without thought is labor lost; thought without learning is perilous." } : undefined,
+    author_purpose: "to inform",
+    chapters,
+    passage_profile: opts.passageProfile,
+    vocab_tier_focus: resolveVocabTierFocus(opts),
+    generation_route: effectiveRoute(opts),
+  };
+  // Profile band check on the actual output (SCEN-READ-03/04). general_ib
+  // never enters this path (no chapterization bypass needed for it here).
+  validateGeneratedPassageBand(opts, article);
+
   return {
-    article: {
-      title: articleTitle,
-      content: fullContent,
-      summary: chapters[0]?.summary || "",
-      word_count: totalWordCount,
-      estimated_minutes: Math.max(1, Math.round(totalWordCount / (lang === "en" ? 100 : 80))),
-      difficulty: grade >= 4 ? Math.min(5, grade - 1) : grade,
-      scene_description: chapters[0]?.content?.slice(0, 100) || "",
-      genre: (lang === "en" ? "informative" : "说明文") as GeneratedArticle["genre"],
-      cultural_connection: lang === "zh" ? `本文涉及${opts.category ? "「" + opts.category + "」" : "文化"}相关内容，帮助读者了解相关文化背景知识。` : undefined,
-      classical_quote: lang === "zh" ? { original: "学而不思则罔，思而不学则殆。", pinyin: "xué ér bù sī zé wǎng, sī ér bù xué zé dài.", translation: "Learning without thought is labor lost; thought without learning is perilous." } : undefined,
-      author_purpose: "to inform",
-      chapters,
-    },
+    article,
     questions: allQuestions,
     illustrations: [],
   };
@@ -1699,8 +1796,11 @@ export async function generateReadingContent(
   // G3-G4: use single-pass generation (1 LLM call) for efficiency.
   // These articles are short (200-800 chars/words) and chapterized generation
   // often produces empty chapters. G5+ use chapterized for better depth.
+  // Exam Passage Profiles bypass grade-driven chapter generation: their
+  // word-count bands (SSAT 250-400 / TOEFL 650-750) are far below the G5+
+  // grade bands, and the exam reader renders single-page (SCEN-READ-07/08).
   const lang = opts.language || "en";
-  const useChapters = opts.route !== "A" && effectiveGradeForDifficulty >= 5 && gradeHasChapters(effectiveGradeForDifficulty, lang);
+  const useChapters = opts.route !== "A" && !isExamPassageProfile(opts.passageProfile) && effectiveGradeForDifficulty >= 5 && gradeHasChapters(effectiveGradeForDifficulty, lang);
   if (useChapters) {
     return generateChapterizedContent(opts, effectiveGradeForDifficulty, lang);
   }
@@ -1753,21 +1853,28 @@ export async function generateReadingContent(
     const title = (result.title as string) ||
       (opts.sourceText?.split("\n")[0]?.slice(0, 80) || "Untitled");
 
+    const article: GeneratedArticle = {
+      title,
+      content: sourceText,
+      summary: (result.summary as string) || "",
+      word_count: wordCount,
+      estimated_minutes: estimatedMinutes,
+      difficulty,
+      scene_description: (result.scene_description as string) || "",
+      genre: (result.genre as GeneratedArticle["genre"]) || (opts.language === "zh" ? "记叙文" : "informative"),
+      author_purpose: (result.author_purpose as GeneratedArticle["author_purpose"]) || "to inform",
+      cultural_connection: result.cultural_connection as string | undefined,
+      classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
+      factual_accuracy: undefined,
+      passage_profile: opts.passageProfile,
+      vocab_tier_focus: resolveVocabTierFocus(opts),
+      generation_route: "A",
+    };
+    // Route A wordCount is computed from the actual source text above.
+    validateGeneratedPassageBand(opts, article);
+
     return {
-      article: {
-        title,
-        content: sourceText,
-        summary: (result.summary as string) || "",
-        word_count: wordCount,
-        estimated_minutes: estimatedMinutes,
-        difficulty,
-        scene_description: (result.scene_description as string) || "",
-        genre: (result.genre as GeneratedArticle["genre"]) || (opts.language === "zh" ? "记叙文" : "informative"),
-        author_purpose: (result.author_purpose as GeneratedArticle["author_purpose"]) || "to inform",
-        cultural_connection: result.cultural_connection as string | undefined,
-        classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
-        factual_accuracy: undefined,
-      } satisfies GeneratedArticle,
+      article,
       questions: normalizeQuestions(result),
       illustrations: Array.isArray(result.illustrations)
         ? (result.illustrations as Record<string, unknown>[]).map((ill) => ({
@@ -1823,21 +1930,30 @@ export async function generateReadingContent(
   const questions = normalizeQuestions(result);
   const illustrations = normalizeIllustrations(result);
 
+  const article: GeneratedArticle = {
+    title: (result.title as string) || "Untitled",
+    content: content || "",
+    summary: (result.summary as string) || "",
+    word_count: (result.word_count as number) || 0,
+    estimated_minutes: (result.estimated_minutes as number) || 5,
+    difficulty: objResult.difficulty,
+    scene_description: (result.scene_description as string) || "",
+    genre: (result.genre as GeneratedArticle["genre"]) || (opts.language === "zh" ? "记叙文" : "informative"),
+    author_purpose: (result.author_purpose as GeneratedArticle["author_purpose"]) || "to inform",
+    cultural_connection: result.cultural_connection as string | undefined,
+    classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
+    factual_accuracy: result.factual_accuracy as { source_facts_declared: string[]; facts_preserved_count: number } | undefined,
+    passage_profile: opts.passageProfile,
+    vocab_tier_focus: resolveVocabTierFocus(opts),
+    generation_route: effectiveRoute(opts),
+  };
+  // Validate the ACTUAL output length against the profile band — the
+  // LLM-reported word_count is not trusted (SCEN-READ-04). Out-of-band exam
+  // output is rejected here, never silently returned.
+  validateGeneratedPassageBand(opts, article);
+
   return {
-    article: {
-      title: (result.title as string) || "Untitled",
-      content: content || "",
-      summary: (result.summary as string) || "",
-      word_count: (result.word_count as number) || 0,
-      estimated_minutes: (result.estimated_minutes as number) || 5,
-      difficulty: objResult.difficulty,
-      scene_description: (result.scene_description as string) || "",
-      genre: (result.genre as GeneratedArticle["genre"]) || (opts.language === "zh" ? "记叙文" : "informative"),
-      author_purpose: (result.author_purpose as GeneratedArticle["author_purpose"]) || "to inform",
-      cultural_connection: result.cultural_connection as string | undefined,
-      classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
-      factual_accuracy: result.factual_accuracy as { source_facts_declared: string[]; facts_preserved_count: number } | undefined,
-    } satisfies GeneratedArticle,
+    article,
     questions,
     illustrations,
   };
