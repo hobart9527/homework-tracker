@@ -77,6 +77,13 @@ export default function SettingsPage() {
                 绑定学习平台账号和管理消息路由
               </p>
             </Link>
+
+            <Link href="/settings/prep" data-testid="settings-prep-card" className="block rounded-radius-xl border border-ink-300 bg-white p-space-4 transition-colors hover:border-forest-400">
+              <h3 className="font-semibold text-forest-700">备考 Prep</h3>
+              <p className="mt-1 text-ui-sm text-ink-500">
+                开启 Prep Studio、设置练习配额，并查看学习洞察与错题导入
+              </p>
+            </Link>
           </div>
         </div>
       </Card>
