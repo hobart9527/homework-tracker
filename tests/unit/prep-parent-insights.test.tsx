@@ -144,6 +144,13 @@ const INSIGHTS: ParentPrepInsights = {
     latestSubmissionId: null,
     latestGradedAt: null,
   },
+  toeflSpeaking: {
+    submissions: 0,
+    graded: 0,
+    latestRubric: null,
+    latestSubmissionId: null,
+    latestGradedAt: null,
+  },
   skipGuess: {
     attempts: 10,
     skipped: 2,

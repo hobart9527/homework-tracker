@@ -188,6 +188,7 @@ export function PrepInsightsPanel({
 
       <QuestionTypesCard insights={insights} />
       <ToeflWritingCard insights={insights} />
+      <ToeflSpeakingCard insights={insights} />
       <VocabularyCard insights={insights} />
       <WpmCard insights={insights} />
       <SkipGuessCard insights={insights} />
@@ -321,6 +322,82 @@ function ToeflWritingCard({ insights }: { insights: ParentPrepInsights }) {
                 data-testid="toefl-writing-no-rubric"
               >
                 还没有已评分的 TOEFL 写作，暂不显示评分维度。
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+const TOEFL_SPEAKING_DIMENSIONS = [
+  ["delivery", "表达"],
+  ["language_use", "语言运用"],
+  ["topic_development", "话题展开"],
+  ["overall", "总体"],
+] as const;
+
+function ToeflSpeakingCard({ insights }: { insights: ParentPrepInsights }) {
+  const { toeflSpeaking } = insights;
+  return (
+    <Card data-testid="insights-toefl-speaking">
+      <div className="space-y-3">
+        <div>
+          <h2 className="font-bold text-forest-700">TOEFL 口语</h2>
+          <p className="mt-1 text-ui-xs text-ink-500">
+            独立口语与综合口语的练习记录，显示最近一次已评分的评分维度。这里不是考试分数。
+          </p>
+        </div>
+
+        {toeflSpeaking.submissions === 0 ? (
+          <p
+            className="rounded-radius-lg border border-dashed border-forest-200 bg-forest-50 px-space-4 py-5 text-ui-sm text-forest-500"
+            data-testid="insights-toefl-speaking-empty"
+          >
+            还没有 TOEFL 口语记录。孩子完成口语练习后会显示在这里。
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <Metric
+                label="提交次数"
+                value={String(toeflSpeaking.submissions)}
+                testId="toefl-speaking-submissions"
+              />
+              <Metric
+                label="已评分"
+                value={String(toeflSpeaking.graded)}
+                testId="toefl-speaking-graded"
+              />
+              <Metric
+                label="最近评分"
+                value={toeflSpeaking.latestGradedAt?.slice(0, 10) ?? "—"}
+                testId="toefl-speaking-graded-at"
+              />
+            </div>
+
+            {toeflSpeaking.latestRubric ? (
+              <dl className="space-y-2 text-ui-sm" data-testid="toefl-speaking-rubric">
+                {TOEFL_SPEAKING_DIMENSIONS.map(([dimension, label]) => (
+                  <div
+                    key={dimension}
+                    className="flex items-center justify-between"
+                    data-testid={`toefl-speaking-dimension-${dimension}`}
+                  >
+                    <dt className="text-ink-600">{label}</dt>
+                    <dd className="font-medium text-forest-800">
+                      {toeflSpeaking.latestRubric![dimension]} / 4
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p
+                className="text-ui-sm text-ink-500"
+                data-testid="toefl-speaking-no-rubric"
+              >
+                还没有已评分的 TOEFL 口语，暂不显示评分维度。
               </p>
             )}
           </>

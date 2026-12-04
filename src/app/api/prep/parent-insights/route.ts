@@ -138,6 +138,22 @@ export type ToeflWritingInsightGroup = {
   latestGradedAt: string | null;
 };
 
+export type ToeflSpeakingInsightGroup = {
+  /** Stored TOEFL speaking submissions (all task types, all time). */
+  submissions: number;
+  /** Submissions that reached `graded`. */
+  graded: number;
+  /** The latest valid stored four-dimension 1–4 rubric, or null. */
+  latestRubric: {
+    delivery: number;
+    language_use: number;
+    topic_development: number;
+    overall: number;
+  } | null;
+  latestSubmissionId: string | null;
+  latestGradedAt: string | null;
+};
+
 export type ParentPrepInsights = {
   childId: string;
   generatedAt: string;
@@ -190,6 +206,12 @@ export type ParentPrepInsights = {
    * gets zero counts and a null rubric, never fabricated feedback.
    */
   toeflWriting: ToeflWritingInsightGroup;
+  /**
+   * TOEFL speaking submissions with the latest stored four-dimension rubric.
+   * The group is always present; a child with no speaking submissions gets
+   * zero counts and a null rubric. The transcript is never selected.
+   */
+  toeflSpeaking: ToeflSpeakingInsightGroup;
   vocabulary: {
     tier: "tier_2";
     masteredIntervalDays: number;
@@ -329,6 +351,40 @@ function storedToeflWritingRubric(
       !Number.isInteger(number) ||
       number < 1 ||
       number > 5
+    ) {
+      return null;
+    }
+    rubric[dimension] = number;
+  }
+  return rubric;
+}
+
+function storedToeflSpeakingRubric(
+  value: unknown
+): ToeflSpeakingInsightGroup["latestRubric"] {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const dimensions = [
+    "delivery",
+    "language_use",
+    "topic_development",
+    "overall",
+  ] as const;
+  const rubric: NonNullable<ToeflSpeakingInsightGroup["latestRubric"]> = {
+    delivery: 0,
+    language_use: 0,
+    topic_development: 0,
+    overall: 0,
+  };
+  for (const dimension of dimensions) {
+    const number = raw[dimension];
+    if (
+      typeof number !== "number" ||
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > 4
     ) {
       return null;
     }
@@ -700,6 +756,29 @@ export async function GET(request: Request) {
   }
   truncated = truncated || toeflWritingRows.truncated;
 
+  // 7) TOEFL speaking submissions (all time; the latest rubric is a stored
+  //    snapshot). The transcript is private household data and is never
+  //    selected for the parent summary.
+  const toeflSpeakingRows = await readPages<{
+    id: string;
+    status: string;
+    rubric: unknown;
+    graded_at: string | null;
+    created_at: string;
+  }>((from, to) =>
+    supabase
+      .from("prep_toefl_speaking_submissions")
+      .select("id, status, rubric, graded_at, created_at")
+      .eq("child_id", childId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if ("error" in toeflSpeakingRows) {
+    return NextResponse.json({ error: toeflSpeakingRows.error }, { status: 500 });
+  }
+  truncated = truncated || toeflSpeakingRows.truncated;
+
   // -------------------------------------------------------------------------
   // Question-type accuracy (SCEN-SESS-13). Skips count separately, accuracy
   // follows scoreAttempts' definition: correct / (correct + incorrect).
@@ -1043,6 +1122,38 @@ export async function GET(request: Request) {
     latestGradedAt: toeflLatestGradedAt,
   };
 
+  // -------------------------------------------------------------------------
+  // TOEFL speaking group: counts plus the latest valid stored rubric.
+  // -------------------------------------------------------------------------
+
+  let toeflSpeakingGraded = 0;
+  let toeflSpeakingLatestRubric: ToeflSpeakingInsightGroup["latestRubric"] = null;
+  let toeflSpeakingLatestSubmissionId: string | null = null;
+  let toeflSpeakingLatestGradedAt: string | null = null;
+  let toeflSpeakingLatestTime = "";
+
+  for (const row of toeflSpeakingRows.rows) {
+    if (row.status !== "graded") continue;
+    toeflSpeakingGraded += 1;
+    const rubric = storedToeflSpeakingRubric(row.rubric);
+    if (rubric === null) continue;
+    const time = row.graded_at ?? row.created_at;
+    if (time > toeflSpeakingLatestTime) {
+      toeflSpeakingLatestTime = time;
+      toeflSpeakingLatestRubric = rubric;
+      toeflSpeakingLatestSubmissionId = row.id;
+      toeflSpeakingLatestGradedAt = row.graded_at;
+    }
+  }
+
+  const toeflSpeaking: ToeflSpeakingInsightGroup = {
+    submissions: toeflSpeakingRows.rows.length,
+    graded: toeflSpeakingGraded,
+    latestRubric: toeflSpeakingLatestRubric,
+    latestSubmissionId: toeflSpeakingLatestSubmissionId,
+    latestGradedAt: toeflSpeakingLatestGradedAt,
+  };
+
   const insights: ParentPrepInsights = {
     childId,
     generatedAt: now.toISOString(),
@@ -1072,6 +1183,7 @@ export async function GET(request: Request) {
     },
     writing,
     toeflWriting,
+    toeflSpeaking,
     vocabulary: {
       tier: "tier_2",
       masteredIntervalDays: VOCAB_MASTERED_INTERVAL_DAYS,

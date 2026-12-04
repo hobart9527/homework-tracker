@@ -22,6 +22,7 @@ import {
 import type {
   ParentPrepInsights,
   QuestionTypeInsightRow,
+  ToeflSpeakingInsightGroup,
   ToeflWritingInsightGroup,
   VocabSeriesPoint,
 } from "@/app/api/prep/parent-insights/route";
@@ -29,6 +30,7 @@ import type {
 export type {
   ParentPrepInsights,
   QuestionTypeInsightRow,
+  ToeflSpeakingInsightGroup,
   ToeflWritingInsightGroup,
   VocabSeriesPoint,
 };
@@ -114,6 +116,24 @@ function isToeflWritingGroup(value: unknown): value is ToeflWritingInsightGroup 
   );
 }
 
+function isToeflSpeakingGroup(value: unknown): value is ToeflSpeakingInsightGroup {
+  const group = value as ToeflSpeakingInsightGroup | null;
+  return (
+    group != null &&
+    typeof group === "object" &&
+    typeof group.submissions === "number" &&
+    typeof group.graded === "number" &&
+    (group.latestSubmissionId === null || typeof group.latestSubmissionId === "string") &&
+    (group.latestGradedAt === null || typeof group.latestGradedAt === "string") &&
+    (group.latestRubric === null ||
+      (typeof group.latestRubric === "object" &&
+        typeof group.latestRubric.delivery === "number" &&
+        typeof group.latestRubric.language_use === "number" &&
+        typeof group.latestRubric.topic_development === "number" &&
+        typeof group.latestRubric.overall === "number"))
+  );
+}
+
 /**
  * Validates the response contract. A 200 with a malformed payload is a
  * failure: the UI must never render fabricated metrics.
@@ -149,6 +169,7 @@ function parseParentPrepInsights(raw: unknown): ParentPrepInsights | null {
     !vocabulary.series.every(isSeriesPoint) ||
     vocabulary.method !== "current_srs_state_replay" ||
     !isToeflWritingGroup(value.toeflWriting) ||
+    !isToeflSpeakingGroup(value.toeflSpeaking) ||
     wpm == null ||
     !Array.isArray(wpm.series) ||
     typeof wpm.status !== "string" ||

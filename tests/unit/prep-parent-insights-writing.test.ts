@@ -285,6 +285,13 @@ const INSIGHTS = {
     latestSubmissionId: "toefl-new",
     latestGradedAt: "2026-12-04T10:00:00.000Z",
   },
+  toeflSpeaking: {
+    submissions: 0,
+    graded: 0,
+    latestRubric: null,
+    latestSubmissionId: null,
+    latestGradedAt: null,
+  },
   vocabulary: {
     tier: "tier_2",
     masteredIntervalDays: 21,
