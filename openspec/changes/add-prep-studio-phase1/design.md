@@ -149,7 +149,7 @@ Rationale: R0 found the original task split left the endpoint ownerless. Alterna
 
 ### Decision: UI routes and entry gating
 
-- Child routes live under `src/app/[locale]/(prep)/`: `/prep`, `/prep/verbal`, `/prep/vault`.
+- Child routes live under `src/app/[locale]/(prep)/prep/` (route groups add no URL segment): `/prep`, `/prep/verbal`, `/prep/vault`.
 - The Prep layout self-gates the child session and redirects when `prep_enabled = false`; `src/middleware.ts` adds `/prep` to the child-protected list as defense in depth (current lists are at `:22-37`).
 - `ChildShell` currently hardcodes `DEFAULT_TABS` (`src/components/ui/ChildShell.tsx:31-52`); it gains an optional `tabs` prop and the child layout passes the Prep tab only when the server-rendered child config says enabled. Touch targets stay at least `min-w-[44px] min-h-[44px]`.
 - Parent settings extend the existing `/settings` area, with a Prep card, child toggle/quota form, insights page, and an import drawer built on the existing `Modal` primitive (`src/components/ui/Modal.tsx:20-58`).
@@ -157,6 +157,8 @@ Rationale: R0 found the original task split left the endpoint ownerless. Alterna
 - The parent task does not edit message files; the child-UI task owns both `prep.*` and `parent.prep.*` keys so concurrent Write scopes stay disjoint.
 
 Rationale: matches existing app structure and avoids a second navigation system. Alternative considered: a separate top-level app, rejected by ADR 0001.
+
+Ruling PREP5-2 bounds Phase 1 queue execution: the child UI executes the verbal items of the assembled mix (synonyms and analogies, plan order, within budget). Vocabulary reviews, Mistake Vault re-drills, and Reading items are surfaced with their kind and position, never silently substituted or dropped, but their dedicated practice screens are deferred: reading execution needs the article reference that the Daily Mix contract does not currently carry, and vocabulary-review/mistake-redrill screens need a review API that does not exist. A mix with no verbal item remains explicitly unlaunchable instead of opening an unrelated drill. This is a Phase 1 product scope, not an implementation gap.
 
 ### Decision: Verification strategy
 
