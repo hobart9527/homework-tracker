@@ -53,8 +53,13 @@ export type MistakeEntry = {
 type SupabaseLike = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from: (table: string) => any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  rpc: (name: string, args: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }>;
+  // PromiseLike, not Promise: the Supabase rpc() returns a PostgrestFilterBuilder,
+  // which is awaitable but has no catch/finally.
+  rpc: (
+    name: string,
+    args: Record<string, unknown>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ) => PromiseLike<{ data: any; error: { message: string } | null }>;
 };
 
 /**

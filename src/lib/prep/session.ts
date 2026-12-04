@@ -53,7 +53,7 @@ type RpcClient = {
     name: string,
     args: Record<string, unknown>
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ) => Promise<{ data: any; error: { message: string } | null }>;
+  ) => PromiseLike<{ data: any; error: { message: string } | null }>;
 };
 
 type FromClient = {
@@ -108,11 +108,11 @@ export function sanitizeSessionAnswers(
     ) {
       return { ok: false, error: `answers[${i}].selectedAnswer must be a string or null` };
     }
-    let timeSpentMs = candidate.timeSpentMs ?? 0;
-    if (typeof timeSpentMs !== "number" || !Number.isFinite(timeSpentMs)) {
+    const rawTimeSpentMs = candidate.timeSpentMs ?? 0;
+    if (typeof rawTimeSpentMs !== "number" || !Number.isFinite(rawTimeSpentMs)) {
       return { ok: false, error: `answers[${i}].timeSpentMs must be a number` };
     }
-    timeSpentMs = Math.max(0, Math.floor(timeSpentMs));
+    const timeSpentMs = Math.max(0, Math.floor(rawTimeSpentMs));
     answers.push({
       itemRefId: candidate.itemRefId,
       domain: candidate.domain,
