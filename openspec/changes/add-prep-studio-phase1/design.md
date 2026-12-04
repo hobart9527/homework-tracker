@@ -147,6 +147,8 @@ Rationale: a shared iPad cannot prove which child saved a legacy word, so automa
 
 Rationale: R0 found the original task split left the endpoint ownerless. Alternative considered: computing insights in the page server component; rejected because the brief freezes an API contract and the authorization test belongs at the route boundary.
 
+Ruling PREP6-1: Phase 1 returns the WPM group explicitly unavailable (`reading_duration_not_recorded`) rather than a fabricated trend, because no stored reading duration exists; reading accuracy is scoped to exam passages with unclassified rows reported, and vocabulary mastery uses `intervalDays >= 21` with a lower-bound history curve. Persisting reading duration is deferred to a later phase.
+
 ### Decision: UI routes and entry gating
 
 - Child routes live under `src/app/[locale]/(prep)/prep/` (route groups add no URL segment): `/prep`, `/prep/verbal`, `/prep/vault`.
