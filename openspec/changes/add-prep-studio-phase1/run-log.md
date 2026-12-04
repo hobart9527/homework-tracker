@@ -5,4 +5,5 @@ Approval: R0 residual risk accepted for a7bb1ffff0b106ff951a9236a72019a0f4f53f5d
 
 - 2026-12-04: PREP-1 independent review BLOCKED with 3 findings (parent mastery status, incomplete SRS shape, unpublished/mismatched items). Fixes landed on `3d86c829`; re-review returned `CODE REVIEW: PASS`. Merge into integration next.
 - PREP-1 verification: frozen Verify `170 passed | 34 skipped` without a database (`UNVERIFIABLE`); `34 passed | 1 skipped` against a local PGlite socket database; `tsc --noEmit` clean; `worker-check` PASS.
-- 2026-12-04T01:08:29.007Z merge task=PREP-1 source=3d86c829b613f2f910b344b633b1b46e56d207a0 verify="npx vitest run tests/unit/prep-schema.test.ts tests/unit/prep-rls-policies.test.ts tests/unit/prep-contracts.test.ts tests/integration/prep-rls.test.ts" timing_ms={"verify":1232,"regression":7,"replayed":0,"total":1577}
+- 2026-12-04: PREP-1 merged into `integration/add-prep-studio-phase1` at `3ca891e`. Wave 2 dispatched in parallel from that base: PREP-2, PREP-3, PREP-4.
+- 2026-12-04T01:43:20.846Z merge task=PREP-2 source=704e8903d21142662d96eafef9f4091a121a9d66 verify="npx vitest run tests/unit/prep-activation.test.ts tests/unit/prep-vocabulary.test.ts tests/unit/prep-verbal-scoring.test.ts tests/unit/prep-daily-mix.test.ts tests/unit/dictionary-route.test.ts" timing_ms={"verify":625,"regression":1264,"replayed":1,"total":2197}
