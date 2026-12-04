@@ -375,6 +375,10 @@
       "profile": "个人资料",
       "notifications": "通知设置",
       "language": "语言"
+    },
+    "prep": {
+      "insightsTitle": "Prep 学习洞察",
+      "settingsTitle": "Prep 设置"
     }
   },
   "reading": {
@@ -465,6 +469,103 @@
       "uploading": "上传中 {progress}%",
       "reRecord": "重新录音",
       "close": "关闭"
+    }
+  },
+  "prep": {
+    "nav": {
+      "entry": "备考"
+    },
+    "home": {
+      "title": "备考练习",
+      "subtitle": "Adaptive Daily Mix",
+      "sectionBlock": "周末专项",
+      "dailyMix": "每日混练",
+      "budget": "时间预算：{minutes} 分钟",
+      "itemsInMix": "共 {count} 项",
+      "empty": "今天没有待练习的内容，随时可以开始下一次练习。",
+      "loadError": "练习内容加载失败，请稍后重试。",
+      "start": "开始练习",
+      "weekendStart": "开始周末专项",
+      "weekendUnavailable": "家长未设置周末专项，练习每日混练即可。",
+      "kindLabel": {
+        "vocab_review": "词汇复习",
+        "mistake_redrill": "错题重练",
+        "verbal": "语文练习",
+        "reading": "阅读练习"
+      },
+      "backHome": "返回",
+      "unsupportedKind": "这次混练里没有可以启动的练习：{kinds}暂不支持，请换一个项目再试。",
+      "partialLaunch": "开始后只练习语文题目；{kinds}暂不支持，不会进入本次练习。",
+      "sectionLauncher": "启动周末专项"
+    },
+    "verbal": {
+      "title": "SSAT 语文练习",
+      "synonymDrill": "同义词速练",
+      "analogyDrill": "类比桥梁训练",
+      "timeLeft": "剩余时间：{seconds} 秒",
+      "timeSpent": "用时：{seconds} 秒",
+      "hint": "词根提示",
+      "hintReveal": "显示提示",
+      "hintShown": "词根/词缀：{hint}",
+      "hintUnavailable": "这道题没有可用的词根提示。",
+      "bridgePrompt": "先选出这两个词之间的关系",
+      "bridgeRequired": "请先确定题干的关系桥梁，再选择答案。",
+      "skip": "跳过（0 分）",
+      "flagGuess": "标记为猜测",
+      "flagged": "已标记猜测（答错 -0.25）",
+      "submit": "提交答案",
+      "next": "下一题",
+      "finish": "完成练习",
+      "accuracy": "正确率：{percent}%",
+      "netScore": "净得分：{net}（答对 {correct}，答错 {incorrect}，跳过 {skipped}）",
+      "timing": "本题用时 {seconds} 秒",
+      "explanation": "解析",
+      "loadError": "题目加载失败，请稍后重试。",
+      "empty": "暂时没有可练习的题目。",
+      "sessionError": "练习提交失败，请重试。",
+      "checkinLabel": "作业打卡",
+      "backHome": "返回",
+      "bridgeRecording": "正在记录关系桥梁…"
+    },
+    "vault": {
+      "title": "错题本",
+      "subtitle": "复习队列",
+      "dueNow": "待复习",
+      "all": "全部",
+      "empty": "错题本是空的，继续保持！",
+      "loadError": "错题本加载失败，请稍后重试。",
+      "rootCauseLabel": "错因",
+      "statusLabel": "状态",
+      "markMastered": "标记为已掌握",
+      "markActive": "恢复复习",
+      "updateError": "更新失败，请重试。",
+      "reviewAt": "下次复习：{date}",
+      "rootCause": {
+        "unknown_vocab": "词汇不认识",
+        "bridge_misread": "关系看错",
+        "inference_gap": "推理不足",
+        "careless": "粗心",
+        "pacing_timeout": "超时",
+        "unclassified": "未分类"
+      },
+      "status": {
+        "active": "复习中",
+        "mastered": "已掌握"
+      },
+      "domain": {
+        "verbal_synonym": "同义词",
+        "verbal_analogy": "类比",
+        "reading": "阅读"
+      },
+      "backHome": "返回"
+    },
+    "checkin": {
+      "label": "今日打卡",
+      "created": "打卡成功，作业已记录。",
+      "deduped": "今天已经打过卡了。",
+      "skipped": "没有匹配的每日作业，未自动打卡。",
+      "failed": "打卡失败，练习成绩已保存，但作业记录未更新。",
+      "unknown": "打卡状态未知，请稍后查看。"
     }
   }
 }

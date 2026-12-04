@@ -60,7 +60,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 5. t4-prep-studio-child-ui (Dedicated `(prep)` Shell)
 
-- [ ] PREP-5: t4-prep-studio-child-ui — `(prep)` routes, ChildShell entry, drill/vault UI, honest check-in states
+- [x] PREP-5: t4-prep-studio-child-ui — `(prep)` routes, ChildShell entry, drill/vault UI, honest check-in states
+  - Done: source=32c30ef review=worker
   - Depends on: PREP-2, PREP-3, PREP-4
   - Write scope: src/app/[locale]/(prep)/, src/components/prep/, src/components/ui/ChildShell.tsx, src/app/[locale]/(child)/layout.tsx, src/app/[locale]/(child)/page.tsx, src/middleware.ts, src/messages/zh.json, src/messages/en.json, supabase/migrations/073_prep_session_completion.sql, src/lib/prep/contracts.ts, src/lib/prep/session.ts, openspec/changes/add-prep-studio-phase1/design.md, tests/unit/prep-child-ui.test.tsx, tests/unit/prep-child-entry.test.tsx, tests/unit/prep-session-checkin.test.ts, tests/unit/prep-contracts.test.ts
   - Entry: src/app/[locale]/(prep)/prep/page.tsx

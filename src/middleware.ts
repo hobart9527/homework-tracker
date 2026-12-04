@@ -28,7 +28,7 @@ export function isParentProtectedPath(pathname: string) {
 
 export function isChildProtectedPath(pathname: string) {
   const normalizedPath = normalizeProtectedPath(pathname);
-  const childProtectedPaths = ["/progress", "/rewards"];
+  const childProtectedPaths = ["/progress", "/rewards", "/prep"];
 
   return (
     normalizedPath === "/" ||

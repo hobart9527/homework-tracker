@@ -7,6 +7,8 @@
  * surfacing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { completePrepSession } from "@/lib/prep/session";
 import {
   createPrepAutoCheckinServer,
@@ -137,13 +139,19 @@ function makeCompletePrepSessionFake(db: {
     let completedHere = false;
     if (session.completed_at == null) {
       // Transactional contract: validate everything before mutating anything.
-      const graded: Array<{ a: any; key: string }> = [];
+      // Each answer also carries the graded item's stored explanation: 073
+      // copies it onto the attempt while grading (PREP5-1).
+      const graded: Array<{ a: any; key: string; explanation: string | null }> = [];
       for (const a of args.p_answers) {
         let key: string | null = null;
+        let explanation: string | null = null;
         if (a.domain === "reading") {
           const q = db.readingQuestions.find((r) => r.id === a.itemRefId);
           const article = q && db.readingArticles.find((ar) => ar.id === q.article_id);
-          if (q && article?.status === "published") key = q.correct_answer;
+          if (q && article?.status === "published") {
+            key = q.correct_answer;
+            explanation = q.explanation ?? null;
+          }
         } else {
           const item = db.verbalItems.find(
             (i) =>
@@ -151,12 +159,15 @@ function makeCompletePrepSessionFake(db: {
               i.status === "published" &&
               i.item_type === (a.domain === "verbal_synonym" ? "synonym" : "analogy")
           );
-          if (item) key = item.correct_answer;
+          if (item) {
+            key = item.correct_answer;
+            explanation = item.explanation ?? null;
+          }
         }
         if (key == null) {
           return { data: null, error: { message: `PREP_ITEM_NOT_FOUND:${a.itemRefId}` } };
         }
-        graded.push({ a, key });
+        graded.push({ a, key, explanation });
       }
       for (const u of args.p_vocab_updates) {
         const card = db.vocabCards.find((c) => c.id === u.cardId && c.child_id === args.p_child_id);
@@ -167,7 +178,7 @@ function makeCompletePrepSessionFake(db: {
       }
 
       completedHere = true;
-      for (const { a, key } of graded) {
+      for (const [position, { a, key, explanation }] of graded.entries()) {
         const isCorrect = a.actionState !== "skipped" && a.selectedAnswer != null && a.selectedAnswer === key;
         const dup = db.attempts.some(
           (t) => t.session_id === session.id && t.domain === a.domain && t.item_ref_id === a.itemRefId
@@ -183,6 +194,10 @@ function makeCompletePrepSessionFake(db: {
           is_correct: isCorrect,
           action_state: a.actionState,
           time_spent_ms: a.timeSpentMs,
+          // Review snapshot (073, PREP5-1): the 1-based position of the answer
+          // in the submitted array, and the explanation as stored when graded.
+          sequence: position + 1,
+          explanation_snapshot: explanation,
         });
         if (!isCorrect || a.actionState === "flagged_guess") {
           const existing = db.mistakes.find(
@@ -219,10 +234,24 @@ function makeCompletePrepSessionFake(db: {
       session.duration_seconds = args.p_duration_seconds;
     }
 
-    const attempts = db.attempts.filter((t) => t.session_id === session.id);
+    // Per-attempt review array rebuilt from stored attempts (073, PREP5-1), in
+    // (sequence, id) order: the submitted answer position, then the attempt id.
+    // A row stored before the sequence column existed has none and sorts as 0.
+    // The explanation is the copy on the attempt, never the live curriculum row.
+    const byText = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+    const attempts = db.attempts
+      .filter((t) => t.session_id === session.id)
+      .sort((x, y) => (x.sequence ?? 0) - (y.sequence ?? 0) || byText(x.id, y.id));
     const correct = attempts.filter((t) => t.is_correct).length;
     const skipped = attempts.filter((t) => t.action_state === "skipped").length;
     const incorrect = attempts.length - correct - skipped;
+    const items = attempts.map((t) => ({
+      itemRefId: t.item_ref_id,
+      domain: t.domain,
+      isCorrect: t.is_correct,
+      actionState: t.action_state,
+      explanation: t.explanation_snapshot ?? null,
+    }));
     return {
       data: {
         status: completedHere ? "completed" : "already_completed",
@@ -234,6 +263,7 @@ function makeCompletePrepSessionFake(db: {
         skipped,
         attempts: attempts.length,
         vocabApplied: completedHere ? args.p_vocab_updates.length : 0,
+        items,
       },
       error: null,
     };
@@ -253,7 +283,7 @@ function makeDb() {
     ],
     check_ins: [] as Row[],
     // Grading keys for the RPC fake.
-    verbalItems: [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B" }],
+    verbalItems: [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B", explanation: "lucid comes from lux (light)" }],
     readingQuestions: [] as Row[],
     readingArticles: [] as Row[],
   };
@@ -631,6 +661,280 @@ describe("POST /api/prep/sessions/complete", () => {
       completionRequest({ ...VALID_BODY, answers: [{ itemRefId: "v-1", domain: "math", actionState: "answered" }] })
     );
     expect(response.status).toBe(400);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PREP5-1: per-attempt explanations in the completion result
+// ---------------------------------------------------------------------------
+
+describe("complete_prep_session result items (PREP5-1)", () => {
+  it("the completion result carries per-item isCorrect, actionState, and the stored explanation", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "B", actionState: "answered", timeSpentMs: 21_000 },
+        ],
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toEqual({
+      itemRefId: "v-1",
+      domain: "verbal_synonym",
+      isCorrect: true,
+      actionState: "answered",
+      explanation: "lucid comes from lux (light)",
+    });
+  });
+
+  it("a replay (already_completed) returns the same stored items array", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+    const payload = {
+      ...VALID_BODY,
+      answers: [
+        { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "B", actionState: "answered", timeSpentMs: 21_000 },
+      ],
+    };
+
+    const first = await POST(completionRequest(payload));
+    const replay = await POST(completionRequest(payload));
+
+    const firstBody = await first.json();
+    const replayBody = await replay.json();
+    expect(replayBody.status).toBe("already_completed");
+    expect(replayBody.checkin).toBeNull();
+    expect(replayBody.items).toEqual(firstBody.items);
+  });
+
+  it("an item without an explanation yields explanation: null, not a fabricated string", async () => {
+    const db = makeDb();
+    db.verbalItems = [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B" }];
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "A", actionState: "answered", timeSpentMs: 5_000 },
+        ],
+      })
+    );
+
+    const body = await response.json();
+    expect(body.items[0].isCorrect).toBe(false);
+    expect(body.items[0].explanation).toBeNull();
+  });
+
+  it("completePrepSession normalizes a missing items array to [] instead of crashing callers", async () => {
+    const rpcClient = {
+      rpc: vi.fn().mockResolvedValue({
+        data: {
+          status: "completed",
+          sessionId: "s-1",
+          rawScore: 0,
+          netScore: 0,
+          correct: 0,
+          incorrect: 0,
+          skipped: 0,
+          attempts: 0,
+          vocabApplied: 0,
+          // pre-PREP5-1 RPC image: no items array
+        },
+        error: null,
+      }),
+    };
+    const cardClient = { from: vi.fn() };
+
+    const outcome = await completePrepSession({
+      rpcClient,
+      cardClient,
+      sessionId: "s-1",
+      childId: "child-1",
+      durationSeconds: 30,
+      answers: [],
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(Array.isArray(outcome.result.items)).toBe(true);
+      expect(outcome.result.items).toEqual([]);
+    }
+  });
+
+  it("items follow the submitted answer order, across reading and both verbal domains", async () => {
+    const db = makeDb();
+    db.readingArticles.push({ id: "a-1", status: "published" });
+    db.readingQuestions.push({
+      id: "q-1",
+      article_id: "a-1",
+      correct_answer: "A",
+      explanation: "It is stated in paragraph two.",
+    });
+    db.verbalItems.push({
+      id: "v-2",
+      item_type: "analogy",
+      status: "published",
+      parent_id: null,
+      correct_answer: "A",
+      explanation: "A drought parches.",
+    });
+    wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "q-1", domain: "reading", selectedAnswer: "A", actionState: "answered", timeSpentMs: 9_000 },
+          { itemRefId: "v-2", domain: "verbal_analogy", selectedAnswer: "B", actionState: "skipped", timeSpentMs: 3_000 },
+          { itemRefId: "v-1", domain: "verbal_synonym", selectedAnswer: "B", actionState: "answered", timeSpentMs: 4_000 },
+        ],
+      })
+    );
+
+    expect((await response.json()).items).toEqual([
+      { itemRefId: "q-1", domain: "reading", isCorrect: true, actionState: "answered", explanation: "It is stated in paragraph two." },
+      { itemRefId: "v-2", domain: "verbal_analogy", isCorrect: false, actionState: "skipped", explanation: "A drought parches." },
+      { itemRefId: "v-1", domain: "verbal_synonym", isCorrect: true, actionState: "answered", explanation: "lucid comes from lux (light)" },
+    ]);
+    // Each attempt stores its 1-based position in the submitted answer array.
+    expect(db.prep_item_attempts.map((a) => [a.item_ref_id, a.sequence])).toEqual([
+      ["q-1", 1],
+      ["v-2", 2],
+      ["v-1", 3],
+    ]);
+  });
+
+  it("a replay returns the explanations stored at grading, after the curriculum row is edited or deleted", async () => {
+    const db = makeDb();
+    wireRoute(db);
+
+    const first = (await (await POST(completionRequest(VALID_BODY))).json()).items;
+    expect(first[0].explanation).toBe("lucid comes from lux (light)");
+
+    // The item is rewritten after the session, then removed altogether.
+    db.verbalItems[0].explanation = "rewritten after the session";
+    const afterEdit = (await (await POST(completionRequest(VALID_BODY))).json()).items;
+    expect(afterEdit).toEqual(first);
+
+    db.verbalItems.length = 0;
+    const replay = await (await POST(completionRequest(VALID_BODY))).json();
+    expect(replay.status).toBe("already_completed");
+    expect(replay.items).toEqual(first);
+    expect(replay.items[0].explanation).toBe("lucid comes from lux (light)");
+  });
+
+  it("attempts stored before the snapshot columns exist sort first by id and carry no explanation", async () => {
+    const db = makeDb();
+    db.prep_sessions[0].completed_at = "2026-03-10T10:00:00.000Z";
+    // Written by the earlier routine: no sequence, no snapshot. Pushed out
+    // of id order; the first refers to an item that has since been deleted.
+    db.prep_item_attempts.push(
+      { id: "att-b", session_id: "s-1", child_id: "child-1", domain: "verbal_synonym", item_ref_id: "v-1", selected_answer: "B", is_correct: true, action_state: "answered", time_spent_ms: 1000 },
+      { id: "att-a", session_id: "s-1", child_id: "child-1", domain: "verbal_synonym", item_ref_id: "v-deleted", selected_answer: "A", is_correct: false, action_state: "answered", time_spent_ms: 2000 }
+    );
+    wireRoute(db);
+
+    const body = await (await POST(completionRequest(VALID_BODY))).json();
+
+    expect(body.status).toBe("already_completed");
+    expect(body.items).toEqual([
+      { itemRefId: "v-deleted", domain: "verbal_synonym", isCorrect: false, actionState: "answered", explanation: null },
+      { itemRefId: "v-1", domain: "verbal_synonym", isCorrect: true, actionState: "answered", explanation: null },
+    ]);
+    // v-1 still has a live explanation; the legacy row never reads it.
+    expect(db.verbalItems[0].explanation).toBe("lucid comes from lux (light)");
+  });
+});
+
+// The fake above models 073. These hold the migration text to the same
+// contract, so the model and the SQL cannot drift apart unnoticed.
+describe("073 stores a replay-stable review snapshot (static contract)", () => {
+  const migration = readFileSync(resolve(process.cwd(), "supabase/migrations/073_prep_session_completion.sql"), "utf8");
+
+  /** Body of one function: the text between its `AS $$` and the closing `$$`. */
+  function bodyOf(name: string): string {
+    const opened = migration.indexOf(`FUNCTION public.${name}(`);
+    expect(opened, name).toBeGreaterThan(-1);
+    const start = migration.indexOf("AS $$", opened) + "AS $$".length;
+    return migration.slice(start, migration.indexOf("$$", start));
+  }
+
+  const completionBody = bodyOf("complete_prep_session");
+  const reviewBody = bodyOf("prep_session_review_items");
+
+  it("adds sequence and explanation_snapshot to prep_item_attempts additively", () => {
+    // Live SQL only: the rollback notes at the top of the file are comments.
+    const live = migration
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("--"))
+      .join("\n");
+    expect(live).toContain("ALTER TABLE public.prep_item_attempts ADD COLUMN IF NOT EXISTS sequence integer;");
+    expect(live).toContain("ALTER TABLE public.prep_item_attempts ADD COLUMN IF NOT EXISTS explanation_snapshot text;");
+  });
+
+  it("stores each answer's position and the graded item's explanation on the attempt", () => {
+    expect(completionBody).toContain("jsonb_array_elements(p_answers) WITH ORDINALITY");
+    expect(completionBody).toMatch(/time_spent_ms, sequence, explanation_snapshot\s*\)\s*VALUES/);
+    expect(completionBody).toMatch(/v_is_correct, v_action, v_time_ms, v_sequence, v_explanation/);
+    // The copy comes from the row the answer was graded against.
+    expect(completionBody).toContain("q.explanation FROM public.reading_questions");
+    expect(completionBody).toContain("i.explanation FROM public.prep_verbal_items");
+  });
+
+  it("the review helper orders by sequence, then id, through the alias it defines", () => {
+    // Re-review P0: ORDER BY named an alias the query never defined, so the
+    // SQL-language function could not be created.
+    const aggregate = /jsonb_agg\((\w+)\.item ORDER BY \1\.sequence, \1\.id\)/.exec(reviewBody);
+    expect(aggregate, "jsonb_agg(<alias>.item ORDER BY <alias>.sequence, <alias>.id)").not.toBeNull();
+    expect(reviewBody).toMatch(new RegExp(`\\) AS ${aggregate![1]}\\s*;`));
+    expect(reviewBody).toContain("COALESCE(a.sequence, 0) AS sequence");
+    expect(reviewBody).toContain("a.id,");
+    // created_at is now() for every attempt of one transaction.
+    expect(reviewBody).not.toContain("created_at");
+  });
+
+  it("the review helper returns the stored snapshot and reads no curriculum row", () => {
+    expect(reviewBody).toContain("'explanation', a.explanation_snapshot");
+    expect(reviewBody).not.toMatch(/reading_questions|prep_verbal_items/);
+  });
+
+  it("the review helper stays server-only, like the completion routine", () => {
+    const opened = migration.indexOf("FUNCTION public.prep_session_review_items(");
+    const header = migration
+      .slice(opened, migration.indexOf("AS $$", opened))
+      .replace(/\(\s*p_session_id uuid\s*\)/, "(p_session_id uuid)")
+      .replace(/\s+/g, " ")
+      .trim();
+    expect(header).toBe(
+      "FUNCTION public.prep_session_review_items(p_session_id uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public"
+    );
+    for (const signature of ["complete_prep_session(uuid, uuid, integer, jsonb, jsonb)", "prep_session_review_items(uuid)"]) {
+      expect(migration).toContain(`REVOKE EXECUTE ON FUNCTION ${signature} FROM authenticated, anon;`);
+      expect(migration).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO service_role;`);
+      expect(migration).toContain(`REVOKE EXECUTE ON FUNCTION public.${signature} FROM PUBLIC;`);
+    }
+    // Neither routine is granted to any other role.
+    const grantees = [
+      ...migration.matchAll(/GRANT EXECUTE ON FUNCTION [\w.]*(?:complete_prep_session|prep_session_review_items)\([^)]*\) TO ([^;]+);/g),
+    ].map((match) => match[1]);
+    expect(grantees).toEqual(["service_role", "service_role"]);
+  });
+
+  it("keeps the nine aggregate keys, with items merged in from the side", () => {
+    const keys = [
+      ...completionBody.slice(completionBody.lastIndexOf("jsonb_build_object(")).matchAll(/'(\w+)'\s*[,)]/g),
+    ].map((match) => match[1]);
+    expect(keys).toEqual(["status", "sessionId", "rawScore", "netScore", "correct", "incorrect", "skipped", "attempts", "vocabApplied"]);
+    expect(completionBody).toContain("'items', public.prep_session_review_items(p_session_id)");
   });
 });
 

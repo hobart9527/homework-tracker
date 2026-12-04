@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
-import ChildShell from "@/components/ui/ChildShell";
+import ChildShell, { DEFAULT_TABS, type NavTab } from "@/components/ui/ChildShell";
+import { IconTarget } from "@/components/ui/icons";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { Database } from "@/lib/supabase/types";
 
@@ -71,6 +72,24 @@ export default function ChildLayout({
     };
   }, [router, supabase]);
 
+  // One Prep entry only when the parent enabled Prep (SCEN-ACT-06); a disabled
+  // child sees the exact default tabs and no /prep nav item or data request
+  // (SCEN-ACT-05). Touch targets stay ≥44pt via ChildShell's own classes.
+  // Kept above the loading early-return so hook order is stable.
+  const tabs = useMemo<NavTab[]>(() => {
+    if (!child?.prep_enabled) {
+      return DEFAULT_TABS;
+    }
+    return [
+      ...DEFAULT_TABS,
+      {
+        label: t("prep.nav.entry"),
+        href: "/prep",
+        icon: <IconTarget className="w-6 h-6" />,
+      },
+    ];
+  }, [child?.prep_enabled, t]);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -126,8 +145,11 @@ export default function ChildLayout({
     </header>
   );
 
+  // One Prep entry only when the parent enabled Prep (SCEN-ACT-06); a disabled
+  // child sees the exact default tabs and no /prep nav item or data request
+  // (SCEN-ACT-05). Touch targets stay ≥44pt via ChildShell's own classes.
   return (
-    <ChildShell hero={header}>
+    <ChildShell hero={header} tabs={tabs}>
       {children}
     </ChildShell>
   );
