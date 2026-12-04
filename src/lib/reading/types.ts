@@ -5,7 +5,27 @@ export type ReadingCategory =
   | "时事" | "历史" | "科学" | "人物" | "自然" | "文化"
   | "news" | "history" | "science" | "biography" | "nature" | "culture";
 
-export type ReadingQuestionType = "main_idea" | "detail" | "inference" | "vocabulary" | "sequence";
+export type ReadingQuestionType =
+  | "main_idea" | "detail" | "inference" | "vocabulary" | "sequence"
+  | "tone_attitude" | "literary_device" | "insert_text" | "negative_factual" | "prose_summary";
+
+// Passage Profile — exam-calibrated presets layered on the shared Graded
+// Reading engine (migration 072). `general_ib` is the default and preserves
+// the legacy chaptered reading experience.
+export type PassageProfile = "general_ib" | "ssat_passage" | "toefl_passage";
+
+// Beck vocabulary tier tag recorded on generated passages.
+export type VocabTierFocus = "tier_2" | "tier_3";
+
+// Generation route used by the content pipeline (Route A source-direct,
+// Route B factual-gated rewrite, Route C LLM fallback).
+export type GenerationRoute = "A" | "B" | "C";
+
+// Evidence anchor for post-quiz review highlighting (migration 072).
+export interface EvidenceSpan {
+  paragraph_index: number;
+  quote: string;
+}
 
 export type ReadingAssignmentStatus = "recommended" | "in_progress" | "completed";
 
@@ -24,6 +44,8 @@ export interface ReadingArticle {
   estimated_minutes: number;
   difficulty: number;
   status: ReadingArticleStatus;
+  passage_profile: PassageProfile;
+  vocab_tier_focus?: VocabTierFocus | null;
   created_at: string;
 }
 
@@ -41,6 +63,7 @@ export interface ReadingQuestion {
   correct_answer: string;
   difficulty: number;
   order_index: number;
+  evidence_span?: EvidenceSpan | null;
 }
 
 export interface ReadingAssignment {
@@ -103,6 +126,11 @@ export interface GeneratedArticle {
   };
   chapters?: ArticleChapter[];
 
+  // Passage Profile metadata (Phase 1 exam profiles)
+  passage_profile?: PassageProfile;
+  vocab_tier_focus?: VocabTierFocus;
+  generation_route?: GenerationRoute;
+
   // Factual accuracy — populated when sourceText is provided (Tier 1/2)
   // LLM declares which key facts from sourceText are preserved in the article
   factual_accuracy?: {
@@ -119,6 +147,7 @@ export interface GeneratedQuestion {
   difficulty: number;
   hint?: string;
   explanation?: string;
+  evidence_span?: EvidenceSpan | null;
 }
 
 export interface ArticleChapter {

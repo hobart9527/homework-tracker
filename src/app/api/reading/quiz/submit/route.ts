@@ -29,6 +29,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
+  // Quiz ownership: the attempt must belong to the signed-in child. A body
+  // naming another child is rejected before any write (SCEN risk: auth).
+  if (childId !== session.user.id) {
+    return NextResponse.json({ error: "Forbidden: childId does not match session" }, { status: 403 });
+  }
+
   try {
     // Fetch questions to validate answers. Articles may legitimately have
     // zero questions (e.g. legacy zh articles) — in that case we still

@@ -31,6 +31,8 @@ interface ApiArticle {
     translation: string;
   };
   language?: "zh" | "en";
+  passage_profile?: "general_ib" | "ssat_passage" | "toefl_passage";
+  vocab_tier_focus?: "tier_2" | "tier_3" | null;
   scene_description?: string;
   audio_zh_url?: string | null;
   audio_zh_voice?: string | null;
@@ -42,6 +44,7 @@ interface ApiQuestion {
   question_type: string;
   options: Array<{ label: string; text: string }>;
   difficulty: number;
+  evidence_span?: { paragraph_index: number; quote: string } | null;
 }
 
 interface ApiIllustration {
@@ -141,6 +144,7 @@ function ReadingArticleContent({
         pinyinContent: data.article.pinyin_content,
         classicalQuote: data.article.classical_quote,
         language: data.article.language,
+        passageProfile: data.article.passage_profile ?? "general_ib",
         illustrations: data.illustrations,
       });
 
@@ -427,6 +431,10 @@ function ReadingArticleContent({
             articleId={params.id}
             childId={childId}
             assignmentId={assignmentId}
+            passageParagraphs={article.content
+              .split(/\n+/)
+              .map((p) => p.trim())
+              .filter((p) => p.length > 0)}
             onComplete={(result) => {
               handleQuizComplete(result).catch((e) =>
                 console.error("handleQuizComplete error:", e)

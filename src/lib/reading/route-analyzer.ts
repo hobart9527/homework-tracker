@@ -8,7 +8,8 @@
  * See docs/pipeline-refactor-plan.md §二 for the frozen contract.
  */
 
-import { getWordCountRange } from "./standards";
+import { getWordCountRange, getPassageProfileSpec } from "./standards";
+import type { PassageProfile } from "./types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -91,10 +92,12 @@ export function expandGrades(
 // Route decision
 // ---------------------------------------------------------------------------
 
-export function decideRoute(topic: TopicRow): RouteDecision {
+export function decideRoute(topic: TopicRow, opts?: { passageProfile?: PassageProfile }): RouteDecision {
   const sourceText = topic.source_text;
   const lang = topic.language;
   const baseGrade = topic.target_grades?.[0] ?? (lang === "en" ? 3 : 5);
+  const profile = opts?.passageProfile;
+  const profileBand = profile ? getPassageProfileSpec(profile).wordCountRange : null;
 
   // Route C: no source text
   if (!sourceText || sourceText.trim().length < 50) {
@@ -118,7 +121,9 @@ export function decideRoute(topic: TopicRow): RouteDecision {
     };
   }
 
-  const bounds = getWordCountRange(lang, baseGrade);
+  // Exam Passage Profiles carry their own word-count band (SCEN-READ-03/04);
+  // when one is requested the profile band replaces the grade-level band.
+  const bounds = profileBand ?? getWordCountRange(lang, baseGrade);
   const wordInRange =
     wordCount >= bounds.min * 0.75 && wordCount <= bounds.max * 1.25;
   const hasFullContent =
@@ -130,7 +135,9 @@ export function decideRoute(topic: TopicRow): RouteDecision {
     return {
       route: "A",
       expandedGrades: expandGrades(wordCount, baseGrade, lang),
-      reason: `whitelist:${topic.source}+word-match`,
+      reason: profile
+        ? `whitelist:${topic.source}+profile-match:${profile}`
+        : `whitelist:${topic.source}+word-match`,
     };
   }
 

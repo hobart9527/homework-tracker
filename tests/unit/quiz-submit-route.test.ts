@@ -1,0 +1,171 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/rate-limit", () => ({
+  checkRateLimit: vi.fn(async () => null),
+}));
+
+vi.mock("@/lib/reading/auto-level", () => ({
+  evaluateAutoLevel: vi.fn(() => ({ action: "hold", from: "L3", to: "L3", reasons: [] })),
+  recomputeStats: vi.fn(() => ({
+    total_articles_read: 1,
+    articles_at_current_level: 1,
+    accuracy_streak: 0,
+  })),
+}));
+
+vi.mock("@/lib/auto-checkins", () => ({
+  createReadingAutoCheckinServer: vi.fn(async () => ({ status: "success", homework_id: null })),
+}));
+
+const supabaseState: {
+  userId: string | null;
+  questions: Array<{ id: string; correct_answer: string; explanation?: string }>;
+  insertedAttempts: Array<Record<string, unknown>>;
+} = { userId: null, questions: [], insertedAttempts: [] };
+
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => {
+    const singleData: Record<string, unknown> = {
+      reading_articles: { language: "en", raz_level: "M" },
+      children: { id: supabaseState.userId, reading_level_en: "L3", reading_level_en_max: null },
+    };
+    const listData: Record<string, unknown[]> = {
+      reading_questions: supabaseState.questions,
+      reading_quiz_attempts: [],
+    };
+    const makeChain = (table: string): Record<string, unknown> => {
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.eq = () => chain;
+      chain.order = () => chain;
+      chain.limit = () => chain;
+      chain.single = () => Promise.resolve({ data: singleData[table] ?? null, error: null });
+      chain.insert = (payload: Record<string, unknown>) => {
+        if (table === "reading_quiz_attempts") supabaseState.insertedAttempts.push(payload);
+        return Promise.resolve({ error: null });
+      };
+      chain.update = () => ({ eq: () => Promise.resolve({ error: null }) });
+      chain.upsert = () => Promise.resolve({ error: null });
+      // Make the chain awaitable: `await from(t).select().eq(...)` resolves
+      // the list result.
+      chain.then = (resolve: (v: unknown) => unknown) =>
+        Promise.resolve({ data: listData[table] ?? [], error: null }).then(resolve);
+      return chain;
+    };
+    return {
+      auth: {
+        getSession: async () => ({
+          data: {
+            session: supabaseState.userId
+              ? { user: { id: supabaseState.userId } }
+              : null,
+          },
+        }),
+      },
+      from: (table: string) => makeChain(table),
+    };
+  },
+}));
+
+import { POST } from "@/app/api/reading/quiz/submit/route";
+
+function post(body: Record<string, unknown>) {
+  return POST(
+    new Request("http://localhost/api/reading/quiz/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  );
+}
+
+beforeEach(() => {
+  supabaseState.userId = "child-A";
+  supabaseState.questions = [
+    { id: "q1", correct_answer: "A", explanation: "because" },
+    { id: "q2", correct_answer: "B" },
+  ];
+  supabaseState.insertedAttempts.length = 0;
+});
+
+describe("quiz submit ownership (risk: auth)", () => {
+  it("rejects unauthenticated submission with 401", async () => {
+    supabaseState.userId = null;
+    const res = await post({ childId: "child-A", articleId: "art-1", answers: [] });
+    expect(res.status).toBe(401);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  it("ADV(auth): a body naming another child is forbidden and writes nothing", async () => {
+    const res = await post({
+      childId: "child-B",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+      timeSpentSeconds: 30,
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.error).toMatch(/Forbidden/);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  it("missing fields rejected with 400 before any write", async () => {
+    const res = await post({ childId: "child-A" });
+    expect(res.status).toBe(400);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+});
+
+describe("quiz grading", () => {
+  it("grades answers against the article's questions and records the attempt for the session child", async () => {
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [
+        { questionId: "q1", selectedLabel: "A" },
+        { questionId: "q2", selectedLabel: "A" },
+      ],
+      timeSpentSeconds: 42,
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.score).toBe(1);
+    expect(body.total).toBe(2);
+    expect(body.pointsEarned).toBe(5);
+
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+    const attempt = supabaseState.insertedAttempts[0];
+    expect(attempt.child_id).toBe("child-A");
+    expect(attempt.article_id).toBe("art-1");
+    expect(attempt.score).toBe(1);
+  });
+
+  it("ADV(verify boundary): forged question IDs cannot manufacture a score", async () => {
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [
+        { questionId: "not-a-real-question", selectedLabel: "A" },
+        { questionId: "q1", selectedLabel: "B" },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // Unknown question resolves against no correct answer → incorrect.
+    expect(body.answers).toEqual([
+      { question_id: "not-a-real-question", selected: "A", correct: false },
+      { question_id: "q1", selected: "B", correct: false },
+    ]);
+    expect(body.score).toBe(0);
+  });
+
+  it("legacy zero-question article still records completion", async () => {
+    supabaseState.questions = [];
+    const res = await post({ childId: "child-A", articleId: "art-legacy", answers: [] });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.total).toBe(0);
+    expect(body.pointsEarned).toBe(0);
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+  });
+});

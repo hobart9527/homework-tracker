@@ -18,7 +18,7 @@ import {
   getIBFrameworkByGrade,
 } from "./standards";
 import { parseJsonWithRecovery } from "./json-recovery";
-import type { GeneratedArticle, GeneratedQuestion, ArticleChapter } from "./types";
+import type { GeneratedArticle, GeneratedQuestion, ArticleChapter, EvidenceSpan, GenerationRoute, PassageProfile, VocabTierFocus } from "./types";
 
 let _openai: OpenAI | null = null;
 /** True when using MiniMax API directly (no proxy). */
@@ -133,6 +133,32 @@ export interface GenerateReadingOptions {
   route?: "A" | "B" | "C";
   ibTheme?: string;
   textType?: string;
+  // Exam Passage Profile request (migration 072). When set, the generated
+  // article records the profile, the route used, and the Beck vocabulary
+  // tier focus (SCEN-READ-15).
+  passageProfile?: PassageProfile;
+  vocabTierFocus?: VocabTierFocus;
+}
+
+/**
+ * Resolve the Beck vocabulary tier focus for a generation request.
+ * Explicit `vocabTierFocus` wins; otherwise exam profiles imply a tier
+ * (SSAT → tier_2, TOEFL → tier_3). general_ib stays untagged.
+ */
+export function resolveVocabTierFocus(opts: {
+  passageProfile?: PassageProfile;
+  vocabTierFocus?: VocabTierFocus;
+}): VocabTierFocus | undefined {
+  if (opts.vocabTierFocus) return opts.vocabTierFocus;
+  if (opts.passageProfile === "ssat_passage") return "tier_2";
+  if (opts.passageProfile === "toefl_passage") return "tier_3";
+  return undefined;
+}
+
+/** Effective generation route when the caller did not pin one. */
+function effectiveRoute(opts: GenerateReadingOptions): GenerationRoute {
+  if (opts.route) return opts.route;
+  return opts.sourceText && opts.sourceText.trim().length >= 50 ? "B" : "C";
 }
 
 export interface LocalGeneratedIllustration {
@@ -1005,6 +1031,15 @@ export function normalizeQuestionOptions(
   return { options: normalized, correct_answer: correctAnswer };
 }
 
+export function normalizeEvidenceSpan(raw: unknown): EvidenceSpan | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const idx = Number(obj.paragraph_index);
+  const quote = typeof obj.quote === "string" ? obj.quote.trim() : "";
+  if (!Number.isInteger(idx) || idx < 0 || !quote) return null;
+  return { paragraph_index: idx, quote };
+}
+
 export function normalizeQuestions(result: Record<string, unknown>): GeneratedQuestion[] {
   const raw = result.questions;
   if (!Array.isArray(raw)) return [];
@@ -1031,6 +1066,7 @@ export function normalizeQuestions(result: Record<string, unknown>): GeneratedQu
         difficulty: Number(q.difficulty) || 3,
         hint: typeof q.hint === "string" ? q.hint : undefined,
         explanation: typeof q.explanation === "string" ? q.explanation : undefined,
+        evidence_span: normalizeEvidenceSpan(q.evidence_span),
       };
     });
 }
@@ -1521,6 +1557,9 @@ async function generateChapterizedContent(
       classical_quote: lang === "zh" ? { original: "学而不思则罔，思而不学则殆。", pinyin: "xué ér bù sī zé wǎng, sī ér bù xué zé dài.", translation: "Learning without thought is labor lost; thought without learning is perilous." } : undefined,
       author_purpose: "to inform",
       chapters,
+      passage_profile: opts.passageProfile,
+      vocab_tier_focus: resolveVocabTierFocus(opts),
+      generation_route: effectiveRoute(opts),
     },
     questions: allQuestions,
     illustrations: [],
@@ -1767,6 +1806,9 @@ export async function generateReadingContent(
         cultural_connection: result.cultural_connection as string | undefined,
         classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
         factual_accuracy: undefined,
+        passage_profile: opts.passageProfile,
+        vocab_tier_focus: resolveVocabTierFocus(opts),
+        generation_route: "A",
       } satisfies GeneratedArticle,
       questions: normalizeQuestions(result),
       illustrations: Array.isArray(result.illustrations)
@@ -1837,6 +1879,9 @@ export async function generateReadingContent(
       cultural_connection: result.cultural_connection as string | undefined,
       classical_quote: result.classical_quote as { original: string; pinyin: string; translation: string } | undefined,
       factual_accuracy: result.factual_accuracy as { source_facts_declared: string[]; facts_preserved_count: number } | undefined,
+      passage_profile: opts.passageProfile,
+      vocab_tier_focus: resolveVocabTierFocus(opts),
+      generation_route: effectiveRoute(opts),
     } satisfies GeneratedArticle,
     questions,
     illustrations,

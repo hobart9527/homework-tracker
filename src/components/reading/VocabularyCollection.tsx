@@ -8,24 +8,143 @@ interface VocabularyItem {
   language: "zh" | "en";
   pinyin?: string;
   translation?: string;
+  articleId?: string;
+  contextSentence?: string;
   addedAt: string;
 }
 
-const STORAGE_KEY = "hw-vocabulary-v1";
+export const LEGACY_VOCAB_STORAGE_KEY = "hw-vocabulary-v1";
+const STORAGE_KEY = LEGACY_VOCAB_STORAGE_KEY;
 
-function loadVocabulary(): VocabularyItem[] {
+export function loadLegacyVocabulary(): VocabularyItem[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
+function loadVocabulary(): VocabularyItem[] {
+  return loadLegacyVocabulary();
+}
+
 function saveVocabulary(items: VocabularyItem[]) {
   if (typeof window === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+}
+
+function isEnglishWord(word: string): boolean {
+  return /^[a-zA-Z][a-zA-Z'’-]*$/.test(word.trim());
+}
+
+function entryLanguage(item: VocabularyItem): "zh" | "en" {
+  if (item.language === "zh" || item.language === "en") return item.language;
+  return isEnglishWord(item.word) ? "en" : "zh";
+}
+
+/**
+ * Split legacy `hw-vocabulary-v1` entries by language (SCEN-VOC-13).
+ * English entries are import candidates; Chinese entries always stay in the
+ * legacy collection.
+ */
+export function partitionLegacyEntries(items: VocabularyItem[]): {
+  english: VocabularyItem[];
+  chinese: VocabularyItem[];
+} {
+  const english: VocabularyItem[] = [];
+  const chinese: VocabularyItem[] = [];
+  for (const item of items) {
+    (entryLanguage(item) === "en" ? english : chinese).push(item);
+  }
+  return { english, chinese };
+}
+
+/**
+ * Build the import payload for legacy English entries (SCEN-VOC-14):
+ * English only, deduplicated case-insensitively by word so a duplicated
+ * legacy entry cannot create two cards.
+ */
+export function buildLegacyImportPayload(items: VocabularyItem[]): Array<{
+  word: string;
+  language: "en";
+  articleId?: string;
+  contextSentence?: string;
+}> {
+  const { english } = partitionLegacyEntries(items);
+  const seen = new Set<string>();
+  const payload: Array<{ word: string; language: "en"; articleId?: string; contextSentence?: string }> = [];
+  for (const item of english) {
+    const key = item.word.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    payload.push({
+      word: item.word.trim(),
+      language: "en",
+      ...(item.articleId ? { articleId: item.articleId } : {}),
+      ...(item.contextSentence ? { contextSentence: item.contextSentence } : {}),
+    });
+  }
+  return payload;
+}
+
+/**
+ * Explicit legacy import (SCEN-VOC-14). Only runs when the child confirms;
+ * sends English entries to the child-owned store (server attributes them to
+ * the signed-in child and upserts per (child_id, word)), then removes the
+ * imported English entries from localStorage. Chinese entries remain.
+ * Without a successful response nothing is removed (SCEN-VOC-13).
+ */
+export async function importLegacyEnglishVocabulary(
+  fetchImpl: typeof fetch = fetch
+): Promise<{ imported: number; remaining: VocabularyItem[] }> {
+  const items = loadLegacyVocabulary();
+  const payload = buildLegacyImportPayload(items);
+  if (payload.length === 0) {
+    return { imported: 0, remaining: items };
+  }
+  const response = await fetchImpl("/api/prep/vocab/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries: payload }),
+  });
+  if (!response.ok) {
+    throw new Error(`Legacy vocabulary import failed: ${response.status}`);
+  }
+  const importedKeys = new Set(payload.map((p) => p.word.toLowerCase()));
+  const remaining = items.filter((i) => !importedKeys.has(i.word.trim().toLowerCase()));
+  saveVocabulary(remaining);
+  return { imported: payload.length, remaining };
+}
+
+/**
+ * Save a word tapped in the reader to the child-owned vocabulary store
+ * (SCEN-READ-12 / SCEN-VOC-04). The server upserts one card per
+ * (child_id, word) and attributes it to the signed-in child; the payload
+ * carries the source article and context sentence when known.
+ */
+export async function saveVocabularyWord(
+  entry: {
+    word: string;
+    language: "zh" | "en";
+    articleId?: string;
+    contextSentence?: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean> {
+  const response = await fetchImpl("/api/prep/vocab", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      word: entry.word,
+      language: entry.language,
+      ...(entry.articleId ? { articleId: entry.articleId } : {}),
+      ...(entry.contextSentence ? { contextSentence: entry.contextSentence } : {}),
+    }),
+  });
+  return response.ok;
 }
 
 export function useVocabulary() {
@@ -35,10 +154,42 @@ export function useVocabulary() {
     setItems(loadVocabulary());
   }, []);
 
-  const addWord = (word: string, language: "zh" | "en", pinyin?: string) => {
+  const addWord = (
+    word: string,
+    language: "zh" | "en",
+    pinyin?: string,
+    extra?: { translation?: string; articleId?: string; contextSentence?: string }
+  ) => {
     setItems((prev) => {
-      if (prev.some((i) => i.word === word)) return prev;
-      const next = [...prev, { word, language, pinyin, addedAt: new Date().toISOString() }];
+      const existing = prev.find((i) => i.word === word);
+      // Upsert: one entry per word — update in place rather than duplicating.
+      if (existing) {
+        const next = prev.map((i) =>
+          i.word === word
+            ? {
+                ...i,
+                pinyin: pinyin ?? i.pinyin,
+                translation: extra?.translation ?? i.translation,
+                articleId: extra?.articleId ?? i.articleId,
+                contextSentence: extra?.contextSentence ?? i.contextSentence,
+              }
+            : i
+        );
+        saveVocabulary(next);
+        return next;
+      }
+      const next = [
+        ...prev,
+        {
+          word,
+          language,
+          pinyin,
+          translation: extra?.translation,
+          articleId: extra?.articleId,
+          contextSentence: extra?.contextSentence,
+          addedAt: new Date().toISOString(),
+        },
+      ];
       saveVocabulary(next);
       return next;
     });
@@ -57,6 +208,24 @@ export function useVocabulary() {
 
 export function VocabularyCollection({ onClose }: { onClose?: () => void }) {
   const { items, removeWord } = useVocabulary();
+  const englishLegacy = partitionLegacyEntries(items).english;
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importedCount, setImportedCount] = useState(0);
+
+  const handleImport = async () => {
+    // Explicit child action required (SCEN-VOC-14) — never auto-imports.
+    setImporting(true);
+    setImportError(null);
+    try {
+      const result = await importLegacyEnglishVocabulary();
+      setImportedCount(result.imported);
+    } catch {
+      setImportError("导入失败，请稍后重试");
+    } finally {
+      setImporting(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -68,6 +237,27 @@ export function VocabularyCollection({ onClose }: { onClose?: () => void }) {
           </button>
         )}
       </div>
+
+      {englishLegacy.length > 0 && importedCount === 0 && (
+        <div className="rounded-xl bg-honey-100 border border-honey-200 p-3">
+          <p className="text-sm text-honey-800 mb-2">
+            发现 {englishLegacy.length} 个英文生词可以导入到你的词汇卡
+          </p>
+          <button
+            onClick={handleImport}
+            disabled={importing}
+            className="w-full py-2 rounded-lg bg-primary text-white text-sm font-medium disabled:opacity-50"
+          >
+            {importing ? "导入中..." : "导入英文生词"}
+          </button>
+          {importError && (
+            <p className="text-xs text-coral-600 mt-1">{importError}</p>
+          )}
+        </div>
+      )}
+      {importedCount > 0 && (
+        <p className="text-sm text-forest-600">已导入 {importedCount} 个英文生词</p>
+      )}
 
       {items.length === 0 ? (
         <div className="text-center py-8 text-ink-400">
