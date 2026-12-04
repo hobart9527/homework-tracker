@@ -56,3 +56,17 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Re-review: BLOCKED with 2 findings (owning-parent insert still used the parent session client and failed RLS silently; a rejected import fetch aborted the loop).
 - Fixes on `ac49172`: verified-parent writes through the trusted server client with explicit insert failure; per-word transport error handling.
 - Final re-review: `CODE REVIEW: PASS` on `ac49172895bdf198d77fcd701e3b4602983b37b5`; 85 tests pass, `tsc --noEmit` clean, `worker-check` PASS. The branch was rebased onto current integration to restore commit provenance; content unchanged from the reviewed fixes.
+
+## PREP-5
+
+- Independent review (anchasi `60465313-51fd-4cba-a5d9-cbdfdbd56235`) on the initial branch: BLOCKED with 6 findings, including a P0 route collision (`(prep)/page.tsx` and `(child)/page.tsx` both resolved to `/[locale]`).
+  1. Prep pages resolved to `/`, `/verbal`, etc. instead of `/prep/*`.
+  2. The pacing timer never reset between items.
+  3. The analogy bridge never reached `POST /api/prep/verbal`.
+  4. Daily Mix/Section Block launchers ignored the returned queue, mode, and budget.
+  5. Per-item explanations were absent from child feedback.
+  6. Unknown `checkin_status` values crashed the banner.
+- Fixes: pages moved under `(prep)/prep/`, per-item timer reset, bridge POST before options unlock, queue/mode/budget dispatch, per-attempt completion `items[]` with explanation snapshots, unknown status normalization. Contract amendments `PREP5-1` (scope + result shape) and `PREP5-2` (verbal-only Phase 1 queue execution; deferred kinds surfaced with position) were recorded before the fixes.
+- Re-review rounds: BLOCKED on invalid helper SQL, incomplete queue dispatch, live-read explanations; then BLOCKED on non-verbal execution (resolved by `PREP5-2`); then BLOCKED on missing weekend queue positions.
+- Final re-review: `CODE REVIEW: PASS` on `32c30ef`; 59 UI tests and 46 session/contract tests pass, `tsc --noEmit` clean, `worker-check` PASS.
+- Provider evidence: migration 073 creates/reapplies and the review helper executes on PGlite; replay after curriculum edit/delete is stable. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; the gated run is `36 passed | 1 skipped` with the pre-existing `050` bootstrap DEGRADED. Answer keys and explanations are returned only after grading.

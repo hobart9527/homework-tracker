@@ -963,6 +963,15 @@ gated("Prep RLS database probes", () => {
       skipped: 1,
       attempts: 5,
       vocabApplied: 1,
+      // Per-attempt review array (PREP5-1): the submitted order, explanations
+      // snapshotted at grading, and none of the forged isCorrect fields.
+      items: [
+        { itemRefId: ITEM_GLOBAL_SYNONYM, domain: "verbal_synonym", isCorrect: true, actionState: "answered", explanation: null },
+        { itemRefId: ITEM_GLOBAL_ANALOGY, domain: "verbal_analogy", isCorrect: false, actionState: "answered", explanation: null },
+        { itemRefId: QUESTION_1, domain: "reading", isCorrect: false, actionState: "skipped", explanation: null },
+        { itemRefId: QUESTION_2, domain: "reading", isCorrect: true, actionState: "flagged_guess", explanation: null },
+        { itemRefId: ITEM_HOME_A, domain: "verbal_analogy", isCorrect: false, actionState: "flagged_guess", explanation: null },
+      ],
     });
 
     const stored = await asAdmin(async (sql) => {
@@ -1248,6 +1257,96 @@ gated("Prep RLS database probes", () => {
     expect(all.cards).toEqual({ count: 5 });
     expect(all.mistakes).toEqual({ count: 8 });
     expect(all.items).toEqual({ count: 1 });
+  });
+
+  // ---------------------------------------------------------------------
+  // Review snapshot (PREP5-1): stored last, because they add sessions and
+  // mistakes that the exact counts above must not see
+  // ---------------------------------------------------------------------
+
+  it("PREP5-1: the review array replays the explanations stored at grading, in submitted order", async () => {
+    await asAdmin(async (sql) => {
+      await sql("UPDATE public.prep_verbal_items SET explanation = 'brave: showing courage' WHERE id = $1::uuid", [ITEM_GLOBAL_SYNONYM]);
+      await sql("UPDATE public.prep_verbal_items SET explanation = 'small is to tiny as part is to whole' WHERE id = $1::uuid", [ITEM_GLOBAL_ANALOGY]);
+      await sql("UPDATE public.reading_questions SET explanation = 'Stated in the second sentence.' WHERE id = $1::uuid", [QUESTION_2]);
+    });
+    const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+    // Submitted in an order that matches neither item_ref_id nor key order.
+    const answers = [
+      answer(QUESTION_2, "reading", "A"),
+      answer(ITEM_HOME_A, "verbal_analogy", "hand : glove"),
+      answer(ITEM_GLOBAL_SYNONYM, "verbal_synonym", "brave"),
+      answer(ITEM_GLOBAL_ANALOGY, "verbal_analogy", null, "skipped"),
+    ];
+    const expected = [
+      { itemRefId: QUESTION_2, domain: "reading", isCorrect: true, actionState: "answered", explanation: "Stated in the second sentence." },
+      { itemRefId: ITEM_HOME_A, domain: "verbal_analogy", isCorrect: true, actionState: "answered", explanation: null },
+      { itemRefId: ITEM_GLOBAL_SYNONYM, domain: "verbal_synonym", isCorrect: true, actionState: "answered", explanation: "brave: showing courage" },
+      { itemRefId: ITEM_GLOBAL_ANALOGY, domain: "verbal_analogy", isCorrect: false, actionState: "skipped", explanation: "small is to tiny as part is to whole" },
+    ];
+
+    const completed = await complete(sessionId, CHILD_A1, answers);
+    expect(completed.error).toBeNull();
+    expect(completed.rows[0].result).toMatchObject({ status: "completed", correct: 3, incorrect: 0, skipped: 1, attempts: 4 });
+    expect(completed.rows[0].result.items).toEqual(expected);
+
+    // Each attempt carries its answer position and the explanation as graded.
+    const stored = await asAdmin(async (sql) =>
+      sql(
+        "SELECT item_ref_id, sequence, explanation_snapshot FROM public.prep_item_attempts WHERE session_id = $1::uuid ORDER BY sequence, id",
+        [sessionId]
+      )
+    );
+    expect(stored.rows).toEqual([
+      { item_ref_id: QUESTION_2, sequence: 1, explanation_snapshot: "Stated in the second sentence." },
+      { item_ref_id: ITEM_HOME_A, sequence: 2, explanation_snapshot: null },
+      { item_ref_id: ITEM_GLOBAL_SYNONYM, sequence: 3, explanation_snapshot: "brave: showing courage" },
+      { item_ref_id: ITEM_GLOBAL_ANALOGY, sequence: 4, explanation_snapshot: "small is to tiny as part is to whole" },
+    ]);
+
+    // The curriculum changes after the session: one item rewritten, one
+    // deleted, one explanation removed.
+    await asAdmin(async (sql) => {
+      await sql("UPDATE public.prep_verbal_items SET explanation = 'rewritten after the session' WHERE id = $1::uuid", [ITEM_GLOBAL_SYNONYM]);
+      await sql("DELETE FROM public.prep_verbal_items WHERE id = $1::uuid", [ITEM_HOME_A]);
+      await sql("UPDATE public.reading_questions SET explanation = NULL WHERE id = $1::uuid", [QUESTION_2]);
+    });
+
+    const replay = await complete(sessionId, CHILD_A1, answers);
+    expect(replay.error).toBeNull();
+    expect(replay.rows[0].result).toEqual({ ...(completed.rows[0].result as object), status: "already_completed", vocabApplied: 0 });
+    expect(replay.rows[0].result.items).toEqual(expected);
+  });
+
+  it("PREP5-1: attempts stored before the review snapshot sort first by id and replay without an explanation", async () => {
+    const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+    await asAdmin(async (sql) => {
+      await sql("UPDATE public.prep_sessions SET completed_at = now() WHERE id = $1::uuid", [sessionId]);
+      // Two rows as the earlier routine wrote them: no sequence, no snapshot.
+      // The analogy still has a live explanation from the probe above.
+      const legacy = [
+        [id("0000000000f9"), ITEM_GLOBAL_ANALOGY, "verbal_analogy"],
+        [id("0000000000f8"), QUESTION_3, "reading"],
+      ] as const;
+      for (const [attempt, item, domain] of legacy) {
+        await sql(
+          "INSERT INTO public.prep_item_attempts (id, session_id, child_id, domain, item_ref_id, is_correct, action_state) " +
+            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, true, 'answered')",
+          [attempt, sessionId, CHILD_A1, domain, item]
+        );
+      }
+    });
+
+    const review = await asAdmin(async (sql) => sql("SELECT public.prep_session_review_items($1::uuid) AS items", [sessionId]));
+    // A NULL sequence sorts as 0, then by id: ...f8 before ...f9.
+    expect(review.rows[0].items).toEqual([
+      { itemRefId: QUESTION_3, domain: "reading", isCorrect: true, actionState: "answered", explanation: null },
+      { itemRefId: ITEM_GLOBAL_ANALOGY, domain: "verbal_analogy", isCorrect: true, actionState: "answered", explanation: null },
+    ]);
+
+    const replay = await complete(sessionId, CHILD_A1, []);
+    expect(replay.error).toBeNull();
+    expect(replay.rows[0].result).toMatchObject({ status: "already_completed", attempts: 2, items: review.rows[0].items });
   });
 
   // ---------------------------------------------------------------------

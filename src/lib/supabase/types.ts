@@ -915,10 +915,12 @@ export type Database = {
           child_id: string
           created_at: string
           domain: string
+          explanation_snapshot: string | null
           id: string
           is_correct: boolean
           item_ref_id: string
           selected_answer: string | null
+          sequence: number | null
           session_id: string
           time_spent_ms: number
         }
@@ -927,10 +929,12 @@ export type Database = {
           child_id: string
           created_at?: string
           domain: string
+          explanation_snapshot?: string | null
           id?: string
           is_correct?: boolean
           item_ref_id: string
           selected_answer?: string | null
+          sequence?: number | null
           session_id: string
           time_spent_ms?: number
         }
@@ -939,10 +943,12 @@ export type Database = {
           child_id?: string
           created_at?: string
           domain?: string
+          explanation_snapshot?: string | null
           id?: string
           is_correct?: boolean
           item_ref_id?: string
           selected_answer?: string | null
+          sequence?: number | null
           session_id?: string
           time_spent_ms?: number
         }
