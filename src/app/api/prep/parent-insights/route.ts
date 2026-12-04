@@ -121,6 +121,23 @@ export type WritingInsightGroup = {
   latestGradedAt: string | null;
 };
 
+export type ToeflWritingInsightGroup = {
+  /** Stored TOEFL writing submissions (all task types, all time). */
+  submissions: number;
+  /** Submissions that reached `graded`. */
+  graded: number;
+  /** The latest valid stored five-dimension 1–5 rubric, or null. */
+  latestRubric: {
+    task_fulfillment: number;
+    organization: number;
+    language_use: number;
+    development_and_accuracy: number;
+    overall: number;
+  } | null;
+  latestSubmissionId: string | null;
+  latestGradedAt: string | null;
+};
+
 export type ParentPrepInsights = {
   childId: string;
   generatedAt: string;
@@ -167,6 +184,12 @@ export type ParentPrepInsights = {
    * counts and a null rubric, never fabricated feedback.
    */
   writing: WritingInsightGroup;
+  /**
+   * TOEFL writing submissions with the latest stored five-dimension rubric.
+   * The group is always present; a child with no TOEFL writing submissions
+   * gets zero counts and a null rubric, never fabricated feedback.
+   */
+  toeflWriting: ToeflWritingInsightGroup;
   vocabulary: {
     tier: "tier_2";
     masteredIntervalDays: number;
@@ -271,6 +294,46 @@ function storedWritingRubric(
     return null;
   }
   rubric.overall = overall;
+  return rubric;
+}
+
+/**
+ * Reads one stored TOEFL rubric snapshot. A malformed row yields null instead
+ * of a guessed value; the group then reports no latest rubric.
+ */
+function storedToeflWritingRubric(
+  value: unknown
+): ToeflWritingInsightGroup["latestRubric"] {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const dimensions = [
+    "task_fulfillment",
+    "organization",
+    "language_use",
+    "development_and_accuracy",
+    "overall",
+  ] as const;
+  const rubric: NonNullable<ToeflWritingInsightGroup["latestRubric"]> = {
+    task_fulfillment: 0,
+    organization: 0,
+    language_use: 0,
+    development_and_accuracy: 0,
+    overall: 0,
+  };
+  for (const dimension of dimensions) {
+    const number = raw[dimension];
+    if (
+      typeof number !== "number" ||
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > 5
+    ) {
+      return null;
+    }
+    rubric[dimension] = number;
+  }
   return rubric;
 }
 
@@ -614,6 +677,29 @@ export async function GET(request: Request) {
   }
   truncated = truncated || writingRows.truncated;
 
+  // 6) TOEFL writing submissions (all time; the latest rubric is a stored
+  //    snapshot). Grading columns are service-read only; the essay is never
+  //    selected.
+  const toeflWritingRows = await readPages<{
+    id: string;
+    status: string;
+    rubric: unknown;
+    graded_at: string | null;
+    created_at: string;
+  }>((from, to) =>
+    supabase
+      .from("prep_toefl_writing_submissions")
+      .select("id, status, rubric, graded_at, created_at")
+      .eq("child_id", childId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if ("error" in toeflWritingRows) {
+    return NextResponse.json({ error: toeflWritingRows.error }, { status: 500 });
+  }
+  truncated = truncated || toeflWritingRows.truncated;
+
   // -------------------------------------------------------------------------
   // Question-type accuracy (SCEN-SESS-13). Skips count separately, accuracy
   // follows scoreAttempts' definition: correct / (correct + incorrect).
@@ -925,6 +1011,38 @@ export async function GET(request: Request) {
     latestGradedAt,
   };
 
+  // -------------------------------------------------------------------------
+  // TOEFL writing group: counts plus the latest valid stored rubric.
+  // -------------------------------------------------------------------------
+
+  let toeflWritingGraded = 0;
+  let toeflLatestRubric: ToeflWritingInsightGroup["latestRubric"] = null;
+  let toeflLatestSubmissionId: string | null = null;
+  let toeflLatestGradedAt: string | null = null;
+  let toeflLatestTime = "";
+
+  for (const row of toeflWritingRows.rows) {
+    if (row.status !== "graded") continue;
+    toeflWritingGraded += 1;
+    const rubric = storedToeflWritingRubric(row.rubric);
+    if (rubric === null) continue;
+    const time = row.graded_at ?? row.created_at;
+    if (time > toeflLatestTime) {
+      toeflLatestTime = time;
+      toeflLatestRubric = rubric;
+      toeflLatestSubmissionId = row.id;
+      toeflLatestGradedAt = row.graded_at;
+    }
+  }
+
+  const toeflWriting: ToeflWritingInsightGroup = {
+    submissions: toeflWritingRows.rows.length,
+    graded: toeflWritingGraded,
+    latestRubric: toeflLatestRubric,
+    latestSubmissionId: toeflLatestSubmissionId,
+    latestGradedAt: toeflLatestGradedAt,
+  };
+
   const insights: ParentPrepInsights = {
     childId,
     generatedAt: now.toISOString(),
@@ -953,6 +1071,7 @@ export async function GET(request: Request) {
       unclassified: listeningUnclassified,
     },
     writing,
+    toeflWriting,
     vocabulary: {
       tier: "tier_2",
       masteredIntervalDays: VOCAB_MASTERED_INTERVAL_DAYS,

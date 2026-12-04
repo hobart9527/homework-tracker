@@ -187,6 +187,7 @@ export function PrepInsightsPanel({
       </Card>
 
       <QuestionTypesCard insights={insights} />
+      <ToeflWritingCard insights={insights} />
       <VocabularyCard insights={insights} />
       <WpmCard insights={insights} />
       <SkipGuessCard insights={insights} />
@@ -247,6 +248,83 @@ function QuestionTypesCard({ insights }: { insights: ParentPrepInsights }) {
             另有 {questionTypes.unclassified} 条阅读记录无法确定题型，未计入上表。
           </p>
         ) : null}
+      </div>
+    </Card>
+  );
+}
+
+const TOEFL_WRITING_DIMENSIONS = [
+  ["task_fulfillment", "任务完成度"],
+  ["organization", "结构"],
+  ["language_use", "语言运用"],
+  ["development_and_accuracy", "展开与准确性"],
+  ["overall", "总体"],
+] as const;
+
+function ToeflWritingCard({ insights }: { insights: ParentPrepInsights }) {
+  const { toeflWriting } = insights;
+  return (
+    <Card data-testid="insights-toefl-writing">
+      <div className="space-y-3">
+        <div>
+          <h2 className="font-bold text-forest-700">TOEFL 写作</h2>
+          <p className="mt-1 text-ui-xs text-ink-500">
+            综合写作与学术讨论写作的练习记录，显示最近一次已评分的评分维度。这里不是考试分数。
+          </p>
+        </div>
+
+        {toeflWriting.submissions === 0 ? (
+          <p
+            className="rounded-radius-lg border border-dashed border-forest-200 bg-forest-50 px-space-4 py-5 text-ui-sm text-forest-500"
+            data-testid="insights-toefl-writing-empty"
+          >
+            还没有 TOEFL 写作记录。孩子完成写作练习后会显示在这里。
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <Metric
+                label="提交次数"
+                value={String(toeflWriting.submissions)}
+                testId="toefl-writing-submissions"
+              />
+              <Metric
+                label="已评分"
+                value={String(toeflWriting.graded)}
+                testId="toefl-writing-graded"
+              />
+              <Metric
+                label="最近评分"
+                value={toeflWriting.latestGradedAt?.slice(0, 10) ?? "—"}
+                testId="toefl-writing-graded-at"
+              />
+            </div>
+
+            {toeflWriting.latestRubric ? (
+              <dl className="space-y-2 text-ui-sm" data-testid="toefl-writing-rubric">
+                {TOEFL_WRITING_DIMENSIONS.map(([dimension, label]) => (
+                  <div
+                    key={dimension}
+                    className="flex items-center justify-between"
+                    data-testid={`toefl-writing-dimension-${dimension}`}
+                  >
+                    <dt className="text-ink-600">{label}</dt>
+                    <dd className="font-medium text-forest-800">
+                      {toeflWriting.latestRubric![dimension]} / 5
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p
+                className="text-ui-sm text-ink-500"
+                data-testid="toefl-writing-no-rubric"
+              >
+                还没有已评分的 TOEFL 写作，暂不显示评分维度。
+              </p>
+            )}
+          </>
+        )}
       </div>
     </Card>
   );

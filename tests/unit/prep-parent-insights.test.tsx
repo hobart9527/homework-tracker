@@ -130,6 +130,20 @@ const INSIGHTS: ParentPrepInsights = {
     status: "unavailable",
     reason: "reading_duration_not_recorded",
   },
+  writing: {
+    submissions: 0,
+    graded: 0,
+    latestRubric: null,
+    latestSubmissionId: null,
+    latestGradedAt: null,
+  },
+  toeflWriting: {
+    submissions: 0,
+    graded: 0,
+    latestRubric: null,
+    latestSubmissionId: null,
+    latestGradedAt: null,
+  },
   skipGuess: {
     attempts: 10,
     skipped: 2,

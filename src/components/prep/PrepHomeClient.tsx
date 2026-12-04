@@ -310,6 +310,27 @@ export default function PrepHomeClient() {
         </section>
       )}
 
+      {!loading && !error && toeflEnabled && (
+        <section
+          aria-label={t("prep.toeflWriting.title")}
+          className="bg-white rounded-2xl border border-ink-200 p-5 shadow-sm"
+        >
+          <h2 className="font-semibold text-forest-800">
+            {t("prep.toeflWriting.title")}
+          </h2>
+          <p className="text-sm text-ink-500 mt-1">
+            {t("prep.toeflWriting.subtitle")}
+          </p>
+          <Link
+            href="/prep/toefl-writing"
+            data-testid="toefl-writing-launch"
+            className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+          >
+            {t("prep.toeflWriting.start")}
+          </Link>
+        </section>
+      )}
+
       <div className="flex justify-center pb-4">
         <Link
           href="/"
