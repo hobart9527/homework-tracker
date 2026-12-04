@@ -33,9 +33,14 @@ const AZURE_TTS_USER_AGENT = "homework-tracker-tts/1.0" as const;
 const AZURE_TTS_TIMEOUT_MS = 60_000;
 
 const DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural" as const;
+const DEFAULT_ENGLISH_VOICE = "en-US-JennyNeural" as const;
 const DEFAULT_REGION = "eastus" as const;
 const DEFAULT_SPEAKING_RATE_PERCENT = -15; // slower for read-along
+const DEFAULT_ENGLISH_RATE_PERCENT = 0; // neutral for exam listening
 const DEFAULT_PITCH_PERCENT = 0;
+const SSML_LANGUAGE_ZH = "zh-CN" as const;
+const SSML_LANGUAGE_EN = "en-US" as const;
+const ENGLISH_WORDS_PER_SECOND = 2.5; // ≈150 wpm
 
 export class MissingTtsKeyError extends Error {
   constructor() {
@@ -50,6 +55,17 @@ export interface TtsSynthesizeOptions {
   /** Voice short name. Defaults to `zh-CN-XiaoxiaoNeural` (warm female, kid-friendly). */
   voice?: string;
   /** Prosody rate, percent offset from neutral. Range -50..+50. Default -15. */
+  speakingRatePercent?: number;
+  /** Prosody pitch, percent offset from neutral. Range -50..+50. Default 0. */
+  pitchPercent?: number;
+}
+
+export interface EnglishTtsSynthesizeOptions {
+  /** English lecture transcript. Azure SSML body limit ~10MB; keep practical calls < 5000 chars. */
+  text: string;
+  /** Voice short name. Defaults to `en-US-JennyNeural`. */
+  voice?: string;
+  /** Prosody rate, percent offset from neutral. Range -50..+50. Default 0. */
   speakingRatePercent?: number;
   /** Prosody pitch, percent offset from neutral. Range -50..+50. Default 0. */
   pitchPercent?: number;
@@ -100,11 +116,12 @@ function buildSsml(opts: {
   text: string;
   rate: number;
   pitch: number;
+  lang: string;
 }): string {
   const rateAttr = formatSignedPercent(opts.rate);
   const pitchAttr = formatSignedPercent(opts.pitch);
   return (
-    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">` +
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${opts.lang}">` +
     `<voice name="${escapeXml(opts.voice)}">` +
     `<prosody rate="${rateAttr}" pitch="${pitchAttr}">` +
     escapeXml(opts.text) +
@@ -139,34 +156,43 @@ function estimateDurationSeconds(charCount: number): number {
   return raw > 0 ? raw : 1;
 }
 
+function estimateEnglishDurationSeconds(text: string): number {
+  // English at neutral rate ≈ 150 words/min (2.5 words/sec). Azure's REST
+  // endpoint returns no duration, so this stays a scheduling estimate.
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const raw = Math.ceil(words / ENGLISH_WORDS_PER_SECOND);
+  return raw > 0 ? raw : 1;
+}
+
 /**
- * Synthesize Chinese audio via Azure Speech REST API.
- *
- * @throws MissingTtsKeyError when AZURE_SPEECH_KEY env is empty/absent.
- *         Callers MUST catch this and decide how to skip — this is the
- *         explicitly designed operational mode while the key is being
- *         provisioned.
- * @throws Error with HTTP status when Azure returns non-2xx.
+ * One HTTP path for both languages: the same endpoint, output format, headers,
+ * timeout and error handling. Only the SSML language, default voice, default
+ * rate and duration estimator differ.
  */
-export async function synthesizeChinese(
-  opts: TtsSynthesizeOptions
+async function synthesize(
+  text: string,
+  voice: string,
+  rate: number,
+  pitch: number,
+  lang: string,
+  durationSecondsEstimate: number
 ): Promise<TtsSynthesizeResult> {
   const key = getKey();
   if (key.length === 0) {
     throw new MissingTtsKeyError();
   }
 
-  const voice = opts.voice ?? DEFAULT_VOICE;
-  const rate = clamp(
-    opts.speakingRatePercent ?? DEFAULT_SPEAKING_RATE_PERCENT,
-    -50,
-    50
-  );
-  const pitch = clamp(opts.pitchPercent ?? DEFAULT_PITCH_PERCENT, -50, 50);
-
+  const clampedRate = clamp(rate, -50, 50);
+  const clampedPitch = clamp(pitch, -50, 50);
   const region = getRegion();
   const endpoint = `https://${region}.tts.speech.microsoft.com${AZURE_TTS_ENDPOINT_PATH}`;
-  const ssml = buildSsml({ voice, text: opts.text, rate, pitch });
+  const ssml = buildSsml({
+    voice,
+    text,
+    rate: clampedRate,
+    pitch: clampedPitch,
+    lang,
+  });
 
   const response = await fetch(endpoint, {
     method: "POST",
@@ -200,6 +226,53 @@ export async function synthesizeChinese(
     audioBytes,
     mimeType: "audio/mpeg",
     voice,
-    durationSecondsEstimate: estimateDurationSeconds(opts.text.length),
+    durationSecondsEstimate,
   };
+}
+
+/**
+ * Synthesize Chinese audio via Azure Speech REST API.
+ *
+ * @throws MissingTtsKeyError when AZURE_SPEECH_KEY env is empty/absent.
+ *         Callers MUST catch this and decide how to skip — this is the
+ *         explicitly designed operational mode while the key is being
+ *         provisioned.
+ * @throws Error with HTTP status when Azure returns non-2xx.
+ */
+export async function synthesizeChinese(
+  opts: TtsSynthesizeOptions
+): Promise<TtsSynthesizeResult> {
+  const voice = opts.voice ?? DEFAULT_VOICE;
+  const rate = opts.speakingRatePercent ?? DEFAULT_SPEAKING_RATE_PERCENT;
+  const pitch = opts.pitchPercent ?? DEFAULT_PITCH_PERCENT;
+  return synthesize(
+    opts.text,
+    voice,
+    rate,
+    pitch,
+    SSML_LANGUAGE_ZH,
+    estimateDurationSeconds(opts.text.length)
+  );
+}
+
+/**
+ * Synthesize English listening audio through the same Azure owner.
+ *
+ * @throws MissingTtsKeyError when AZURE_SPEECH_KEY env is empty/absent.
+ * @throws Error with HTTP status when Azure returns non-2xx.
+ */
+export async function synthesizeEnglish(
+  opts: EnglishTtsSynthesizeOptions
+): Promise<TtsSynthesizeResult> {
+  const voice = opts.voice ?? DEFAULT_ENGLISH_VOICE;
+  const rate = opts.speakingRatePercent ?? DEFAULT_ENGLISH_RATE_PERCENT;
+  const pitch = opts.pitchPercent ?? DEFAULT_PITCH_PERCENT;
+  return synthesize(
+    opts.text,
+    voice,
+    rate,
+    pitch,
+    SSML_LANGUAGE_EN,
+    estimateEnglishDurationSeconds(opts.text)
+  );
 }

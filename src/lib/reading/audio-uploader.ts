@@ -36,17 +36,30 @@ export interface UploadAudioResult {
   durationSecondsEstimate: number;
 }
 
-/**
- * Uploads audio to the reading-audios bucket and returns the public URL.
- * Idempotent: if the same path exists, it overwrites (upsert).
- * Caller is responsible for updating reading_articles.audio_zh_url with the result.
- */
-export async function uploadChineseAudio(
-  supabase: SupabaseClient,
-  input: UploadAudioInput,
-): Promise<UploadAudioResult> {
-  const storagePath = `audio/zh/${input.articleId}.mp3`;
+export interface UploadListeningAudioInput {
+  lectureId: string;
+  audioBytes: Uint8Array;
+  voice: string;
+  durationSecondsEstimate: number;
+}
 
+/**
+ * Uploads a listening lecture MP3 to the same `reading-audios` bucket at
+ * `audio/listening/<lectureId>.mp3`. Idempotent: a repeat overwrites the same
+ * object. The caller persists publicUrl/voice into prep_listening_lectures.
+ */
+export async function uploadListeningAudio(
+  supabase: SupabaseClient,
+  input: UploadListeningAudioInput,
+): Promise<UploadAudioResult> {
+  return uploadMp3(supabase, `audio/listening/${input.lectureId}.mp3`, input);
+}
+
+async function uploadMp3(
+  supabase: SupabaseClient,
+  storagePath: string,
+  input: Pick<UploadAudioInput, "audioBytes" | "voice" | "durationSecondsEstimate">,
+): Promise<UploadAudioResult> {
   const { error: uploadError } = await supabase.storage
     .from(BUCKET)
     .upload(storagePath, input.audioBytes, {
@@ -75,4 +88,16 @@ export async function uploadChineseAudio(
     voice: input.voice,
     durationSecondsEstimate: input.durationSecondsEstimate,
   };
+}
+
+/**
+ * Uploads audio to the reading-audios bucket and returns the public URL.
+ * Idempotent: if the same path exists, it overwrites (upsert).
+ * Caller is responsible for updating reading_articles.audio_zh_url with the result.
+ */
+export async function uploadChineseAudio(
+  supabase: SupabaseClient,
+  input: UploadAudioInput,
+): Promise<UploadAudioResult> {
+  return uploadMp3(supabase, `audio/zh/${input.articleId}.mp3`, input);
 }

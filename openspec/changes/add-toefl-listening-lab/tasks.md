@@ -9,7 +9,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-listening-completion.test.ts tests/unit/prep-rls-policies.test.ts && npx tsc --noEmit`
   - Scenarios: SCEN-LIST-05, SCEN-LIST-06, SCEN-LIST-07, SCEN-LIST-11, SCEN-LIST-12, SCEN-LIST-13, SCEN-LIST-21
 
-- [ ] 2.1 T-02 English TTS and listening audio upload
+- [x] 2.1 T-02 English TTS and listening audio upload
   - Depends on: T-01
   - Write scope: `src/lib/reading/tts-azure-client.ts`, `src/lib/reading/audio-uploader.ts`, `tests/unit/prep-listening-tts.test.ts`
   - Entry: `src/lib/reading/tts-azure-client.ts`
