@@ -17,13 +17,25 @@ vi.mock("@/lib/auto-checkins", () => ({
   createReadingAutoCheckinServer: vi.fn(async () => ({ status: "success", homework_id: null })),
 }));
 
+// Spy wrapper around the real mistake capture so tests can assert the
+// service-role capture ran (or never ran) without changing its behavior.
+vi.mock("@/lib/prep/mistakes", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/prep/mistakes")>();
+  return { captureReadingMistakes: vi.fn(actual.captureReadingMistakes) };
+});
+
 const supabaseState: {
   userId: string | null;
+  // Cookie-jar identity served by getSession(): kept distinct from the
+  // verified userId so a test can simulate a tampered/stale session cookie.
+  sessionUserId: string | null;
+  getUserError: { message: string } | null;
   questions: Array<{ id: string; correct_answer: string; explanation?: string }>;
   insertedAttempts: Array<Record<string, unknown>>;
   sessionInsertError: { message: string } | null;
   serviceInsertedAttempts: Array<Record<string, unknown>>;
   serviceInsertError: { message: string } | null;
+  serviceClientInstantiations: number;
   parentRow: Record<string, unknown> | null;
   childRows: Record<string, Record<string, unknown>>;
   passageProfile: string | null;
@@ -32,11 +44,14 @@ const supabaseState: {
   mistakeError: { message: string } | null;
 } = {
   userId: null,
+  sessionUserId: null,
+  getUserError: null,
   questions: [],
   insertedAttempts: [],
   sessionInsertError: null,
   serviceInsertedAttempts: [],
   serviceInsertError: null,
+  serviceClientInstantiations: 0,
   parentRow: null,
   childRows: {},
   passageProfile: null,
@@ -93,11 +108,20 @@ vi.mock("@/lib/supabase/server", () => ({
       auth: {
         getSession: async () => ({
           data: {
-            session: supabaseState.userId
-              ? { user: { id: supabaseState.userId } }
+            session: supabaseState.sessionUserId
+              ? { user: { id: supabaseState.sessionUserId } }
               : null,
           },
         }),
+        getUser: async () => {
+          if (supabaseState.getUserError) {
+            return { data: { user: null }, error: supabaseState.getUserError };
+          }
+          return {
+            data: { user: supabaseState.userId ? { id: supabaseState.userId } : null },
+            error: null,
+          };
+        },
       },
       from: (table: string) => makeChain(table),
     };
@@ -107,7 +131,9 @@ vi.mock("@/lib/supabase/server", () => ({
   // service client, not the session client (the RLS policy would deny a
   // parent INSERT). prep_mistakes is modeled with its defaults and the
   // (child_id, domain, item_ref_id) uniqueness.
-  createServiceRoleClient: async () => ({
+  createServiceRoleClient: async () => {
+    supabaseState.serviceClientInstantiations += 1;
+    return {
     from: (table: string) => {
       if (table === "prep_mistakes") {
         const filters: Array<(row: Record<string, any>) => boolean> = [];
@@ -166,10 +192,12 @@ vi.mock("@/lib/supabase/server", () => ({
       };
       return chain;
     },
-  }),
+    };
+  },
 }));
 
 import { POST } from "@/app/api/reading/quiz/submit/route";
+import { captureReadingMistakes } from "@/lib/prep/mistakes";
 
 function post(body: Record<string, unknown>) {
   return POST(
@@ -183,6 +211,8 @@ function post(body: Record<string, unknown>) {
 
 beforeEach(() => {
   supabaseState.userId = "child-A";
+  supabaseState.sessionUserId = "child-A";
+  supabaseState.getUserError = null;
   supabaseState.questions = [
     { id: "q1", correct_answer: "A", explanation: "because" },
     { id: "q2", correct_answer: "B" },
@@ -191,12 +221,14 @@ beforeEach(() => {
   supabaseState.sessionInsertError = null;
   supabaseState.serviceInsertedAttempts.length = 0;
   supabaseState.serviceInsertError = null;
+  supabaseState.serviceClientInstantiations = 0;
   supabaseState.parentRow = null;
   supabaseState.childRows = {};
   supabaseState.passageProfile = null;
   supabaseState.prepEnabled = true;
   supabaseState.prepMistakes.length = 0;
   supabaseState.mistakeError = null;
+  vi.mocked(captureReadingMistakes).mockClear();
 });
 
 describe("quiz submit ownership (risk: auth)", () => {
@@ -205,6 +237,58 @@ describe("quiz submit ownership (risk: auth)", () => {
     const res = await post({ childId: "child-A", articleId: "art-1", answers: [] });
     expect(res.status).toBe(401);
     expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  // Identity regression (reviewer probe): a tampered/stale session cookie
+  // makes getSession() return an authenticated user, but getUser() — the only
+  // server-verified identity source — errors. The route must 401 before any
+  // ownership lookup, grading, service-role client instantiation, attempt
+  // insert, or Mistake Vault capture.
+  it("ADV(auth): a tampered session cookie with failing getUser() is 401 and reaches nothing", async () => {
+    // The cookie jar still claims a session user, but server-side
+    // verification rejects it.
+    supabaseState.sessionUserId = "child-A";
+    supabaseState.userId = null;
+    supabaseState.getUserError = { message: "Invalid JWT" };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+      timeSpentSeconds: 30,
+    });
+    expect(res.status).toBe(401);
+    const body = await res.json();
+    expect(body.error).toBe("Unauthorized");
+    // Zero privileged side-effects: no service-role client was ever built,
+    // nothing was written, no capture ran.
+    expect(supabaseState.serviceClientInstantiations).toBe(0);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+    expect(supabaseState.serviceInsertedAttempts).toHaveLength(0);
+    expect(captureReadingMistakes).not.toHaveBeenCalled();
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+  });
+
+  it("a verified user whose id matches childId submits successfully as before", async () => {
+    supabaseState.passageProfile = "ssat_passage";
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [
+        { questionId: "q1", selectedLabel: "A" },
+        { questionId: "q2", selectedLabel: "B" },
+      ],
+      timeSpentSeconds: 30,
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.score).toBe(2);
+    // Verified child self-submit: session-client attempt insert, no
+    // service-role client needed, capture path still armed for wrong answers.
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+    expect(supabaseState.insertedAttempts[0].child_id).toBe("child-A");
+    expect(supabaseState.serviceClientInstantiations).toBe(0);
   });
 
   it("ADV(auth): a body naming another child is forbidden and writes nothing", async () => {

@@ -18,9 +18,17 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   const supabase = await createClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  // Identity must come from the server-verified getUser(): getSession() reads
+  // the cookie jar and trusts unverified JWT claims, so a tampered/stale
+  // session could pass as any child. This gates every ownership check and the
+  // service-role paths below (attempt insert, captureReadingMistakes). Same
+  // pattern as src/app/api/prep/sessions/complete/route.ts.
+  const {
+    data: { user },
+    error: authErr,
+  } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (authErr || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -39,11 +47,11 @@ export async function POST(request: Request) {
   // trusted server path: the reading_quiz_attempts RLS policy (030) allows
   // child-self inserts only, so a parent's session client would be denied.
   let parentSubmission = false;
-  if (childId !== session.user.id) {
+  if (childId !== user.id) {
     const { data: parentRow, error: parentErr } = await supabase
       .from("parents")
       .select("id")
-      .eq("id", session.user.id)
+      .eq("id", user.id)
       .maybeSingle();
     if (parentErr) {
       return NextResponse.json(
@@ -62,7 +70,7 @@ export async function POST(request: Request) {
       .select("id, parent_id")
       .eq("id", childId)
       .maybeSingle();
-    if (!childRow || (childRow as { parent_id?: string }).parent_id !== session.user.id) {
+    if (!childRow || (childRow as { parent_id?: string }).parent_id !== user.id) {
       return NextResponse.json({ error: "Not your child" }, { status: 403 });
     }
     parentSubmission = true;
