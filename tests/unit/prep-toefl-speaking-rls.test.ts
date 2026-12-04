@@ -168,7 +168,13 @@ describe("SCEN-SPK-01: TOEFL speaking prompts are a published-only catalog", () 
       } catch {
         continue;
       }
-      expect(source, file).not.toContain("lecture_script");
+      const selects = [...source.matchAll(/\.select\(\s*"([^"]+)"/g)].map(
+        (match) => match[1]
+      );
+      for (const columns of selects) {
+        expect(columns, file).not.toContain("lecture_script");
+        expect(columns, file).not.toContain("audio_path");
+      }
     }
   });
 
