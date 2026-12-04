@@ -51,33 +51,38 @@ export function fitToBudget(
   return fitted;
 }
 
+/**
+ * One item of a session that the drill cannot run in this build (PREP5-2),
+ * with the 1-based position it holds in the session.
+ */
+export type DeferredMixItem = DailyMixItem & { position: number };
+
 export type LaunchDecision =
-  | { launchable: true; plan: PrepSessionPlan; unsupportedKinds: DailyMixKind[] }
-  | { launchable: false; unsupportedKinds: DailyMixKind[] };
+  | { launchable: true; plan: PrepSessionPlan; deferred: DeferredMixItem[] }
+  | { launchable: false; deferred: DeferredMixItem[] };
 
 /**
  * What a launcher does with an assembled mix: hand the drill the plan when at
  * least one verbal item fits the budget, or report that nothing can start.
- * `unsupportedKinds` names the other kinds inside the fitted session, so no
- * part of the mix is dropped silently.
+ * `deferred` lists the other items of the fitted session in session order,
+ * one entry per item with its position: a kind that appears twice keeps both
+ * places, so nothing in the mix is dropped or folded away silently.
  */
 export function decideLaunch(
   sessionMix: DailyMixResponse | null,
   mode: PrepSessionMode
 ): LaunchDecision {
-  if (!sessionMix) return { launchable: false, unsupportedKinds: [] };
+  if (!sessionMix) return { launchable: false, deferred: [] };
   const items = fitToBudget(sessionMix.items, sessionMix.budgetMinutes);
-  const unsupportedKinds = [
-    ...new Set(
-      items.map((item) => item.kind).filter((kind) => kind !== LAUNCHABLE_KIND)
-    ),
-  ];
+  const deferred: DeferredMixItem[] = items.flatMap((item, index) =>
+    item.kind === LAUNCHABLE_KIND ? [] : [{ ...item, position: index + 1 }]
+  );
   if (!items.some((item) => item.kind === LAUNCHABLE_KIND)) {
-    return { launchable: false, unsupportedKinds };
+    return { launchable: false, deferred };
   }
   return {
     launchable: true,
-    unsupportedKinds,
+    deferred,
     plan: { mode, budgetMinutes: sessionMix.budgetMinutes, items },
   };
 }

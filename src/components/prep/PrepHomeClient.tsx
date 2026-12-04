@@ -6,14 +6,19 @@ import { useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import { useTranslation } from "@/hooks/useTranslation";
 import { createClient } from "@/lib/supabase/client";
+import type { DailyMixItem } from "@/lib/prep/daily-mix";
 import type { DailyMixResponse } from "./prepClient";
 import { decideLaunch, writePlan, type LaunchDecision } from "./sessionPlan";
 
 /**
  * /prep — today's Adaptive Daily Mix launcher. Reads
  * `GET /api/prep/daily-mix?childId=...&day=weekday|weekend` (PREP-2). Shows
- * mix items, the time budget, and the mode. No predicted/scaled exam score
- * anywhere (SCEN-SESS-12).
+ * each queue in returned order, the time budget, and the mode. No
+ * predicted/scaled exam score anywhere (SCEN-SESS-12).
+ *
+ * Every item of a queue is listed with its position and its kind, including
+ * the vocabulary, mistake re-drill, and reading items the drill cannot run in
+ * Phase 1 (PREP5-2): they are shown where they sit, never substituted.
  *
  * Launching hands the assembled session to the drill: the queue, mode, and
  * budget travel in sessionStorage and the drill consumes exactly the plan.
@@ -149,32 +154,7 @@ export default function PrepHomeClient() {
             </span>
           </div>
 
-          {mix.items.length === 0 ? (
-            <p className="text-ink-500 py-6 text-center">
-              {t("prep.home.empty")}
-            </p>
-          ) : (
-            <>
-              <ul className="mt-4 space-y-2">
-                {mix.items.map((item) => (
-                  <li
-                    key={`${item.kind}-${item.refId}`}
-                    className="flex items-center justify-between bg-cream-50 border border-ink-100 rounded-xl px-4 min-h-[44px]"
-                  >
-                    <span className="text-sm font-medium text-ink-700">
-                      {t(`prep.home.kindLabel.${item.kind}`)}
-                    </span>
-                    <span className="text-xs text-ink-400">
-                      {item.estimatedMinutes} min
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-3 text-xs text-ink-400">
-                {t("prep.home.itemsInMix", { count: mix.items.length })}
-              </p>
-            </>
-          )}
+          <MixQueue items={mix.items} />
 
           <LaunchNotice decision={mixLaunch} />
 
@@ -208,6 +188,9 @@ export default function PrepHomeClient() {
               {t("prep.home.weekendUnavailable")}
             </p>
           )}
+          {hasWeekendBlock && weekendMix && weekendMix.items.length > 0 && (
+            <MixQueue items={weekendMix.items} />
+          )}
           {hasWeekendBlock && weekendMix && (
             <>
               <LaunchNotice decision={weekendLaunch} />
@@ -239,16 +222,56 @@ export default function PrepHomeClient() {
 }
 
 /**
+ * An assembled queue in returned order. Each line carries its 1-based position
+ * and its kind, so the items the drill cannot run yet are seen exactly where
+ * they sit (PREP5-2); an empty queue says so instead of rendering nothing.
+ */
+function MixQueue({ items }: { items: DailyMixItem[] }) {
+  const { t } = useTranslation();
+  if (items.length === 0) {
+    return <p className="text-ink-500 py-6 text-center">{t("prep.home.empty")}</p>;
+  }
+  return (
+    <>
+      <ul className="mt-4 space-y-2" data-testid="mix-queue">
+        {items.map((item, index) => (
+          <li
+            key={`${item.kind}-${item.refId}`}
+            data-testid="mix-queue-row"
+            data-kind={item.kind}
+            data-position={index + 1}
+            className="flex items-center justify-between gap-3 bg-cream-50 border border-ink-100 rounded-xl px-4 min-h-[44px]"
+          >
+            <span className="flex items-baseline gap-2 text-sm font-medium text-ink-700">
+              <span className="tabular-nums text-ink-400">{index + 1}.</span>
+              {t(`prep.home.kindLabel.${item.kind}`)}
+            </span>
+            <span className="text-xs text-ink-400">
+              {item.estimatedMinutes} min
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs text-ink-400">
+        {t("prep.home.itemsInMix", { count: items.length })}
+      </p>
+    </>
+  );
+}
+
+/**
  * What a launch leaves out. A mix that cannot start at all is an alert; a mix
  * that starts with only its verbal items is a note. Either way the kinds are
- * named, so no part of the mix disappears silently.
+ * named, so no part of the mix disappears silently. The note names each kind
+ * once, in session order; the queue list above it keeps every item at its own
+ * position.
  */
 function LaunchNotice({ decision }: { decision: LaunchDecision }) {
   const { t } = useTranslation();
-  if (decision.unsupportedKinds.length === 0) return null;
-  const kinds = decision.unsupportedKinds
+  const kinds = [...new Set(decision.deferred.map((item) => item.kind))]
     .map((kind) => t(`prep.home.kindLabel.${kind}`))
     .join(" · ");
+  if (decision.deferred.length === 0) return null;
   if (decision.launchable) {
     return (
       <p

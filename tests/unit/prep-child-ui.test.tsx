@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, within, act } from "@testing-library/react";
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -358,6 +358,10 @@ describe("Prep home (/prep)", () => {
       expect(screen.getByText("语文练习")).toBeInTheDocument();
     });
     expect(screen.getByText("时间预算：30 分钟")).toBeInTheDocument();
+    // Weekday lines carry their position and kind in returned order too.
+    expect(
+      screen.getAllByTestId("mix-queue-row").map((row) => [row.getAttribute("data-position"), row.getAttribute("data-kind")])
+    ).toEqual([["1", "vocab_review"], ["2", "mistake_redrill"], ["3", "verbal"]]);
     expectNoForbiddenScoreText(container);
   });
 
@@ -1463,6 +1467,60 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
     expect(readPlan()?.items).toEqual(MIX_ITEMS);
   });
 
+  it("the weekend Section Block lists its queue with a position and a kind on every line, deferred items included", async () => {
+    const weekendQueue = [
+      { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1 },
+      { kind: "verbal", refId: SYNONYM_ITEM.id, estimatedMinutes: 1 },
+      { kind: "reading", refId: "q-1", estimatedMinutes: 5 },
+      { kind: "mistake_redrill", refId: "m-1", estimatedMinutes: 2 },
+      { kind: "vocab_review", refId: "card-2", estimatedMinutes: 1 },
+      { kind: "verbal", refId: ANALOGY_ITEM.id, estimatedMinutes: 1 },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("day=weekend")
+            ? jsonResponse({ ...MIX_RESPONSE, mode: "section_block", budgetMinutes: 45, totalMinutes: 11, items: weekendQueue })
+            : url.includes("/api/prep/daily-mix")
+              ? jsonResponse(MIX_RESPONSE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+    createClientMock.mockImplementation(() =>
+      makeSupabaseClient({ id: "child-1", prep_enabled: true, prep_tracks: ["ssat"], prep_weekend_minutes: 45 })
+    );
+
+    renderHome();
+    const block = await screen.findByRole("region", { name: "周末专项" });
+    const rows = await within(block).findAllByTestId("mix-queue-row");
+
+    // Returned order, one line per item. The vocabulary review that appears
+    // twice keeps both of its positions (PREP5-2).
+    expect(
+      rows.map((row) => [row.getAttribute("data-position"), row.getAttribute("data-kind")])
+    ).toEqual([
+      ["1", "vocab_review"],
+      ["2", "verbal"],
+      ["3", "reading"],
+      ["4", "mistake_redrill"],
+      ["5", "vocab_review"],
+      ["6", "verbal"],
+    ]);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "1.词汇复习1 min",
+      "2.语文练习1 min",
+      "3.阅读练习5 min",
+      "4.错题重练2 min",
+      "5.词汇复习1 min",
+      "6.语文练习1 min",
+    ]);
+    // The queue sits alongside the budget and the launch control.
+    expect(within(block).getByText("时间预算：45 分钟")).toBeInTheDocument();
+    expect(within(block).getByTestId("weekend-launch").getAttribute("data-launchable")).toBe("true");
+  });
+
   it("the drill consumes exactly the plan's verbal items and starts a section_block session", async () => {
     const planItems = [
       { kind: "verbal" as const, refId: SYNONYM_ITEM.id, estimatedMinutes: 3 },
@@ -1766,22 +1824,31 @@ describe("Plan queue (sessionPlan)", () => {
     expect(buildDrillQueue(null, listed)).toEqual(listed);
   });
 
-  it("decideLaunch hands over the fitted queue and names what cannot start", () => {
+  it("decideLaunch hands over the fitted queue and defers every other item at its position", () => {
     const items = [entry("card-1", 1, "vocab_review"), entry("a", 1), entry("q-1", 5, "reading")];
     expect(decideLaunch({ ...MIX_RESPONSE, items }, "daily_mix")).toEqual({
       launchable: true,
-      unsupportedKinds: ["vocab_review", "reading"],
+      deferred: [
+        { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1, position: 1 },
+        { kind: "reading", refId: "q-1", estimatedMinutes: 5, position: 3 },
+      ],
       plan: { mode: "daily_mix", budgetMinutes: 30, items },
     });
+    // A kind that appears twice keeps both of its places (PREP5-2).
+    const repeated = [entry("card-1", 1, "vocab_review"), entry("card-2", 1, "vocab_review"), entry("a", 1)];
+    expect(decideLaunch({ ...MIX_RESPONSE, items: repeated }, "daily_mix").deferred).toEqual([
+      { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1, position: 1 },
+      { kind: "vocab_review", refId: "card-2", estimatedMinutes: 1, position: 2 },
+    ]);
     expect(decideLaunch({ ...MIX_RESPONSE, items: [entry("q-1", 5, "reading")] }, "section_block")).toEqual({
       launchable: false,
-      unsupportedKinds: ["reading"],
+      deferred: [{ kind: "reading", refId: "q-1", estimatedMinutes: 5, position: 1 }],
     });
     expect(decideLaunch({ ...MIX_RESPONSE, items: [] }, "section_block")).toEqual({
       launchable: false,
-      unsupportedKinds: [],
+      deferred: [],
     });
-    expect(decideLaunch(null, "daily_mix")).toEqual({ launchable: false, unsupportedKinds: [] });
+    expect(decideLaunch(null, "daily_mix")).toEqual({ launchable: false, deferred: [] });
   });
 
   it("readPlan accepts only a well-shaped plan", () => {
