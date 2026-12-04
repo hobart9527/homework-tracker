@@ -21,13 +21,16 @@ const supabaseState: {
   userId: string | null;
   questions: Array<{ id: string; correct_answer: string; explanation?: string }>;
   insertedAttempts: Array<Record<string, unknown>>;
-} = { userId: null, questions: [], insertedAttempts: [] };
+  parentRow: Record<string, unknown> | null;
+  childRows: Record<string, Record<string, unknown>>;
+} = { userId: null, questions: [], insertedAttempts: [], parentRow: null, childRows: {} };
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => {
     const singleData: Record<string, unknown> = {
       reading_articles: { language: "en", raz_level: "M" },
       children: { id: supabaseState.userId, reading_level_en: "L3", reading_level_en_max: null },
+      parents: supabaseState.parentRow,
     };
     const listData: Record<string, unknown[]> = {
       reading_questions: supabaseState.questions,
@@ -36,10 +39,19 @@ vi.mock("@/lib/supabase/server", () => ({
     const makeChain = (table: string): Record<string, unknown> => {
       const chain: Record<string, unknown> = {};
       chain.select = () => chain;
-      chain.eq = () => chain;
+      chain.eq = (_col: string, value?: unknown) => {
+        // Ownership lookup: children are resolved by id so the route can
+        // verify parent ownership before grading.
+        if (table === "children" && value != null) {
+          chain.__row = supabaseState.childRows[String(value)] ?? null;
+        }
+        return chain;
+      };
       chain.order = () => chain;
       chain.limit = () => chain;
       chain.single = () => Promise.resolve({ data: singleData[table] ?? null, error: null });
+      chain.maybeSingle = () =>
+        Promise.resolve({ data: chain.__row ?? singleData[table] ?? null, error: null });
       chain.insert = (payload: Record<string, unknown>) => {
         if (table === "reading_quiz_attempts") supabaseState.insertedAttempts.push(payload);
         return Promise.resolve({ error: null });
@@ -86,6 +98,8 @@ beforeEach(() => {
     { id: "q2", correct_answer: "B" },
   ];
   supabaseState.insertedAttempts.length = 0;
+  supabaseState.parentRow = null;
+  supabaseState.childRows = {};
 });
 
 describe("quiz submit ownership (risk: auth)", () => {
@@ -112,6 +126,57 @@ describe("quiz submit ownership (risk: auth)", () => {
   it("missing fields rejected with 400 before any write", async () => {
     const res = await post({ childId: "child-A" });
     expect(res.status).toBe(400);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  it("a parent may submit for a child they own", async () => {
+    supabaseState.userId = "parent-1";
+    supabaseState.parentRow = { id: "parent-1" };
+    supabaseState.childRows = { "child-A": { id: "child-A", parent_id: "parent-1" } };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+    });
+    expect(res.status).toBe(200);
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+    expect(supabaseState.insertedAttempts[0].child_id).toBe("child-A");
+  });
+
+  it("a foreign parent is 403 before any grading", async () => {
+    supabaseState.userId = "parent-other";
+    supabaseState.parentRow = { id: "parent-other" };
+    // child-A belongs to parent-1, not to parent-other.
+    supabaseState.childRows = { "child-A": { id: "child-A", parent_id: "parent-1" } };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.error).toMatch(/Not your child/);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  it("a parent naming an unknown child is 403", async () => {
+    supabaseState.userId = "parent-1";
+    supabaseState.parentRow = { id: "parent-1" };
+    supabaseState.childRows = {};
+
+    const res = await post({ childId: "child-ghost", articleId: "art-1", answers: [] });
+    expect(res.status).toBe(403);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+  });
+
+  it("a non-parent non-child caller naming another child is 403", async () => {
+    supabaseState.userId = "stranger-1";
+    supabaseState.parentRow = null;
+
+    const res = await post({ childId: "child-A", articleId: "art-1", answers: [] });
+    expect(res.status).toBe(403);
     expect(supabaseState.insertedAttempts).toHaveLength(0);
   });
 });

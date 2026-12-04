@@ -22,6 +22,7 @@ import {
 } from "@/lib/reading/standards";
 import { decideRoute } from "@/lib/reading/route-analyzer";
 import {
+  buildEnglishPrompt,
   generateReadingContent,
   normalizeEvidenceSpan,
   normalizeQuestions,
@@ -69,6 +70,135 @@ describe("Exam word-count bands", () => {
     expect(validatePassageWordCount("general_ib", 10_000)).toEqual({ ok: true });
     expect(getPassageProfileSpec("general_ib").wordCountRange).toBeNull();
   });
+
+  it("profile band overrides the grade band in the generation prompt", () => {
+    // Grade 5 band is 600-1100; the SSAT profile band is 250-400. With the
+    // profile the prompt must demand the profile band, not the grade band.
+    const withProfile = buildEnglishPrompt({
+      topicKey: "ssat-sample",
+      language: "en",
+      category: "literature",
+      gradeLevel: 5,
+      sourceText: "source",
+      passageProfile: "ssat_passage",
+    });
+    expect(withProfile).toContain("between 250 and 400 words");
+    expect(withProfile).not.toContain("between 600 and 1100 words");
+
+    // Without a profile the same grade keeps the grade band unchanged.
+    const withoutProfile = buildEnglishPrompt({
+      topicKey: "ssat-sample",
+      language: "en",
+      category: "literature",
+      gradeLevel: 5,
+      sourceText: "source",
+    });
+    expect(withoutProfile).toContain("between 600 and 1100 words");
+  });
+
+  it("exam profiles bypass grade-driven chapter generation", async () => {
+    mockState.create.mockReset();
+    // A G8 request would normally take the chapterized path (5 chapters →
+    // outline call + 5 chapter calls). With an exam profile, generation is a
+    // single LLM call and the profile band applies.
+    mockState.create.mockResolvedValue(
+      makeCompletion(
+        JSON.stringify({
+          title: "Exam Passage",
+          content: makeWords(320),
+          summary: "s",
+          scene_description: "x",
+          word_count: 320,
+          questions: [],
+        })
+      )
+    );
+
+    const result = await generateReadingContent({
+      topicKey: "exam-single",
+      language: "en",
+      category: "science",
+      schoolGrade: 8,
+      route: "C",
+      passageProfile: "ssat_passage",
+    });
+
+    // Exactly one LLM call — no outline + per-chapter fan-out.
+    expect(mockState.create).toHaveBeenCalledTimes(1);
+    expect(result.article.chapters).toBeUndefined();
+    expect(result.article.passage_profile).toBe("ssat_passage");
+  });
+
+  it("out-of-band generated output is rejected, never silently returned", async () => {
+    mockState.create.mockReset();
+    // LLM returns a 320-word passage for a toefl_passage request (band
+    // 650-750) and LIES about word_count — the validator must count the
+    // actual content and reject.
+    mockState.create.mockResolvedValue(
+      makeCompletion(
+        JSON.stringify({
+          title: "Too Short",
+          content: makeWords(320),
+          summary: "s",
+          scene_description: "x",
+          word_count: 700,
+          questions: [],
+        })
+      )
+    );
+
+    await expect(
+      generateReadingContent({
+        topicKey: "toefl-short",
+        language: "en",
+        category: "science",
+        schoolGrade: 3,
+        route: "C",
+        passageProfile: "toefl_passage",
+      })
+    ).rejects.toThrow(/\[passage-band\].*outside toefl_passage band 650-750/);
+
+    // general_ib with identical input is NOT rejected (no profile band).
+    const general = await generateReadingContent({
+      topicKey: "toefl-short",
+      language: "en",
+      category: "science",
+      schoolGrade: 3,
+      route: "C",
+      passageProfile: "general_ib",
+    });
+    expect(general.article.passage_profile).toBe("general_ib");
+  });
+
+  it("Route A validates the actual source length against the profile band", async () => {
+    mockState.create.mockReset();
+    mockState.create.mockResolvedValue(makeCompletion(JSON.stringify({ questions: [] })));
+
+    // 320 words is inside the SSAT band → passes.
+    const ssat = await generateReadingContent({
+      topicKey: "ssat-sample",
+      language: "en",
+      category: "literature",
+      schoolGrade: 5,
+      route: "A",
+      sourceText: makeWords(320),
+      passageProfile: "ssat_passage",
+    });
+    expect(ssat.article.passage_profile).toBe("ssat_passage");
+
+    // The same 320-word source is far below the TOEFL band → rejected.
+    await expect(
+      generateReadingContent({
+        topicKey: "toefl-sample",
+        language: "en",
+        category: "literature",
+        schoolGrade: 5,
+        route: "A",
+        sourceText: makeWords(320),
+        passageProfile: "toefl_passage",
+      })
+    ).rejects.toThrow(/\[passage-band\]/);
+  });
 });
 
 describe("Exam question types", () => {
@@ -101,6 +231,26 @@ describe("Exam question types", () => {
     expect(Object.keys(getQuestionTypeMap()).filter((k) => !k.startsWith("_")).sort()).toEqual(
       ["detail", "inference", "main_idea", "sequence", "vocabulary"].sort()
     );
+  });
+
+  it("probe: an unknown generated type keeps its identity instead of becoming detail", () => {
+    // Not silently relabeled: the read-time renderer falls back to plain MCQ
+    // for unknown types, and the DB CHECK constraint rejects unsupported
+    // types explicitly at write time (design.md).
+    expect(coerceQuestionType("future_question_type")).toBe("future_question_type");
+    expect(coerceQuestionType("Future Question Type")).toBe("future_question_type");
+    // normalizeQuestions carries the unknown type through generation too.
+    const qs = normalizeQuestions({
+      questions: [
+        {
+          question_text: "What?",
+          question_type: "future_question_type",
+          options: [{ label: "A", text: "a" }],
+          correct_answer: "A",
+        },
+      ],
+    });
+    expect(qs[0].question_type).toBe("future_question_type");
   });
 });
 

@@ -29,10 +29,36 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
-  // Quiz ownership: the attempt must belong to the signed-in child. A body
-  // naming another child is rejected before any write (SCEN risk: auth).
+  // Quiz ownership (design.md: child/parent check matching the dashboard
+  // route pattern, src/app/api/reading/stats/dashboard/route.ts:83-120):
+  // a child may submit their own quiz; a parent may submit for a child they
+  // own; anyone else is rejected before any grading or write.
   if (childId !== session.user.id) {
-    return NextResponse.json({ error: "Forbidden: childId does not match session" }, { status: 403 });
+    const { data: parentRow, error: parentErr } = await supabase
+      .from("parents")
+      .select("id")
+      .eq("id", session.user.id)
+      .maybeSingle();
+    if (parentErr) {
+      return NextResponse.json(
+        { error: "Failed to verify ownership", message: parentErr.message },
+        { status: 500 }
+      );
+    }
+    if (!parentRow) {
+      return NextResponse.json(
+        { error: "Forbidden: childId does not match session" },
+        { status: 403 }
+      );
+    }
+    const { data: childRow } = await supabase
+      .from("children")
+      .select("id, parent_id")
+      .eq("id", childId)
+      .maybeSingle();
+    if (!childRow || (childRow as { parent_id?: string }).parent_id !== session.user.id) {
+      return NextResponse.json({ error: "Not your child" }, { status: 403 });
+    }
   }
 
   try {

@@ -12,7 +12,11 @@ vi.mock("next-intl", async () => {
 });
 
 vi.mock("@/lib/supabase/client", () => ({
-  createClient: () => ({}),
+  createClient: () => ({
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: "child-1" } } } }),
+    },
+  }),
 }));
 
 vi.mock("@/components/ui/Toast", () => ({
@@ -216,10 +220,11 @@ describe("English tap-to-lookup in exam passages", () => {
       );
       expect(saveCall).toBeDefined();
       const body = JSON.parse(String((saveCall![1] as RequestInit).body));
+      // PREP-2 route contract: authenticated childId + RPC payload keys.
+      expect(body.childId).toBe("child-1");
       expect(body.word).toBe("quick");
-      expect(body.language).toBe("en");
-      expect(body.articleId).toBe("a-exam-1");
-      expect(body.contextSentence).toContain("quick");
+      expect(body.payload.sourceArticleId).toBe("a-exam-1");
+      expect(body.payload.contextSentence).toContain("quick");
     });
 
     await waitFor(() => {

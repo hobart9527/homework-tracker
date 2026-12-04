@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { IconTrash } from "@/components/ui/icons";
+import { createClient } from "@/lib/supabase/client";
 
 interface VocabularyItem {
   word: string;
@@ -43,6 +44,49 @@ function isEnglishWord(word: string): boolean {
 function entryLanguage(item: VocabularyItem): "zh" | "en" {
   if (item.language === "zh" || item.language === "en") return item.language;
   return isEnglishWord(item.word) ? "en" : "zh";
+}
+
+/** Minimal auth surface used to resolve the signed-in child (testable seam). */
+export interface VocabAuthLike {
+  getSession: () => Promise<{ data: { session: { user: { id: string } } | null } }>;
+}
+
+/** Resolve the signed-in child id, or null when no child session exists. */
+export async function getSessionChildId(
+  auth: VocabAuthLike = createClient().auth
+): Promise<string | null> {
+  try {
+    const { data: { session } } = await auth.getSession();
+    return session?.user?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the RPC-compatible request body for the PREP-2 vocabulary route
+ * (`POST /api/prep/vocab`): `childId` is checked against the session and
+ * `payload` keys match `prep_save_vocab_card` (sourceArticleId,
+ * contextSentence). `language` is not part of the RPC contract — English
+ * words are the only exam-lookup path, and the RPC lowercases the word.
+ */
+export function buildVocabSaveBody(entry: {
+  word: string;
+  articleId?: string;
+  contextSentence?: string;
+}, childId: string): {
+  childId: string;
+  word: string;
+  payload: { sourceArticleId?: string; contextSentence?: string };
+} {
+  return {
+    childId,
+    word: entry.word.trim(),
+    payload: {
+      ...(entry.articleId ? { sourceArticleId: entry.articleId } : {}),
+      ...(entry.contextSentence ? { contextSentence: entry.contextSentence } : {}),
+    },
+  };
 }
 
 /**
@@ -91,37 +135,67 @@ export function buildLegacyImportPayload(items: VocabularyItem[]): Array<{
 }
 
 /**
- * Explicit legacy import (SCEN-VOC-14). Only runs when the child confirms;
- * sends English entries to the child-owned store (server attributes them to
- * the signed-in child and upserts per (child_id, word)), then removes the
- * imported English entries from localStorage. Chinese entries remain.
- * Without a successful response nothing is removed (SCEN-VOC-13).
+ * Explicit legacy import (SCEN-VOC-14). Only runs when the child confirms.
+ * Posts each deduplicated English entry through the existing
+ * `POST /api/prep/vocab` route (there is no import endpoint): the server
+ * attributes cards to the signed-in child and upserts per (child_id, word),
+ * so re-importing never creates duplicate cards. The legacy
+ * `hw-vocabulary-v1` collection is PRESERVED — imported entries stay there
+ * and only the child's explicit remove action deletes entries
+ * (SCEN-VOC-13/14); the Supabase side is the canonical card store.
+ * Returns the imported count and the per-word failures; a partial failure
+ * does not crash the collection (SCEN-VOC-14 / SCEN-READ-13 explicit states).
  */
 export async function importLegacyEnglishVocabulary(
-  fetchImpl: typeof fetch = fetch
-): Promise<{ imported: number; remaining: VocabularyItem[] }> {
+  fetchImpl: typeof fetch = fetch,
+  auth?: Parameters<typeof getSessionChildId>[0]
+): Promise<{
+  imported: number;
+  failed: Array<{ word: string; status: number }>;
+  remaining: VocabularyItem[];
+}> {
   const items = loadLegacyVocabulary();
   const payload = buildLegacyImportPayload(items);
   if (payload.length === 0) {
-    return { imported: 0, remaining: items };
+    return { imported: 0, failed: [], remaining: items };
   }
-  const response = await fetchImpl("/api/prep/vocab/import", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entries: payload }),
-  });
-  if (!response.ok) {
-    throw new Error(`Legacy vocabulary import failed: ${response.status}`);
+
+  const childId = await getSessionChildId(auth);
+  if (!childId) {
+    // No child session — nothing can be attributed; fail without a request.
+    throw new Error("Legacy vocabulary import failed: not signed in as a child");
   }
-  const importedKeys = new Set(payload.map((p) => p.word.toLowerCase()));
-  const remaining = items.filter((i) => !importedKeys.has(i.word.trim().toLowerCase()));
-  saveVocabulary(remaining);
-  return { imported: payload.length, remaining };
+
+  const failed: Array<{ word: string; status: number }> = [];
+  for (const entry of payload) {
+    const response = await fetchImpl("/api/prep/vocab", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildVocabSaveBody(
+          { word: entry.word, articleId: entry.articleId, contextSentence: entry.contextSentence },
+          childId
+        )
+      ),
+    });
+    if (!response.ok) {
+      // Show errors per word (SCEN-READ-13); the collection stays usable.
+      failed.push({ word: entry.word, status: response.status });
+    }
+  }
+
+  return {
+    imported: payload.length - failed.length,
+    failed,
+    // Legacy storage is intentionally untouched (SCEN-VOC-13).
+    remaining: items,
+  };
 }
 
 /**
  * Save a word tapped in the reader to the child-owned vocabulary store
- * (SCEN-READ-12 / SCEN-VOC-04). The server upserts one card per
+ * (SCEN-READ-12 / SCEN-VOC-04). Resolves the authenticated child id and posts
+ * the RPC-compatible body to the PREP-2 route, which upserts one card per
  * (child_id, word) and attributes it to the signed-in child; the payload
  * carries the source article and context sentence when known.
  */
@@ -132,17 +206,15 @@ export async function saveVocabularyWord(
     articleId?: string;
     contextSentence?: string;
   },
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  auth?: Parameters<typeof getSessionChildId>[0]
 ): Promise<boolean> {
+  const childId = await getSessionChildId(auth);
+  if (!childId) return false;
   const response = await fetchImpl("/api/prep/vocab", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      word: entry.word,
-      language: entry.language,
-      ...(entry.articleId ? { articleId: entry.articleId } : {}),
-      ...(entry.contextSentence ? { contextSentence: entry.contextSentence } : {}),
-    }),
+    body: JSON.stringify(buildVocabSaveBody(entry, childId)),
   });
   return response.ok;
 }
@@ -211,15 +283,23 @@ export function VocabularyCollection({ onClose }: { onClose?: () => void }) {
   const englishLegacy = partitionLegacyEntries(items).english;
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [failedWords, setFailedWords] = useState<string[]>([]);
   const [importedCount, setImportedCount] = useState(0);
 
   const handleImport = async () => {
     // Explicit child action required (SCEN-VOC-14) — never auto-imports.
     setImporting(true);
     setImportError(null);
+    setFailedWords([]);
     try {
       const result = await importLegacyEnglishVocabulary();
       setImportedCount(result.imported);
+      // Per-word errors: each failed word is shown explicitly (SCEN-READ-13);
+      // a partial failure leaves the collection usable for the rest.
+      if (result.failed.length > 0) {
+        setFailedWords(result.failed.map((f) => f.word));
+        setImportError("部分生词导入失败");
+      }
     } catch {
       setImportError("导入失败，请稍后重试");
     } finally {
@@ -238,7 +318,7 @@ export function VocabularyCollection({ onClose }: { onClose?: () => void }) {
         )}
       </div>
 
-      {englishLegacy.length > 0 && importedCount === 0 && (
+      {englishLegacy.length > 0 && (
         <div className="rounded-xl bg-honey-100 border border-honey-200 p-3">
           <p className="text-sm text-honey-800 mb-2">
             发现 {englishLegacy.length} 个英文生词可以导入到你的词汇卡
@@ -253,10 +333,15 @@ export function VocabularyCollection({ onClose }: { onClose?: () => void }) {
           {importError && (
             <p className="text-xs text-coral-600 mt-1">{importError}</p>
           )}
+          {failedWords.length > 0 && (
+            <p className="text-xs text-coral-600 mt-1" data-testid="import-failed-words">
+              导入失败：{failedWords.join("、")}
+            </p>
+          )}
         </div>
       )}
       {importedCount > 0 && (
-        <p className="text-sm text-forest-600">已导入 {importedCount} 个英文生词</p>
+        <p className="text-sm text-forest-600" data-testid="import-success-count">已导入 {importedCount} 个英文生词</p>
       )}
 
       {items.length === 0 ? (

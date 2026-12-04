@@ -302,14 +302,19 @@ export const EXAM_QUESTION_TYPES = new Set([
 ]);
 
 /**
- * Normalize any LLM output to one of the canonical question types that the
- * DB accepts.  Handles aliases ("infer" → "inference", "vocab" → "vocabulary",
- * "evaluate" → "main_idea", "synthesize" → "sequence", etc.) and passes the
- * five exam types through unchanged.
+ * Normalize LLM question-type output.  Documented aliases
+ * ("infer" → "inference", "vocab" → "vocabulary", "evaluate" → "main_idea",
+ * "synthesize" → "sequence", etc.) and the five exam types map as before.
+ * An unrecognized string KEEPS its normalized identity instead of being
+ * silently relabeled to `detail`: the read-time renderer falls back to a
+ * plain MCQ for unknown types, and the DB CHECK constraint rejects
+ * unsupported types explicitly at write time.  Only non-string input (no
+ * identity to preserve) still coerces to `detail`.
  */
 export function coerceQuestionType(raw: unknown): ReadingQuestionType {
   if (typeof raw !== "string") return "detail";
   const key = raw.trim().toLowerCase().replace(/\s+/g, "_");
+  if (key === "") return "detail";
   const aliasMap: Record<string, ReadingQuestionType> = {
     main_idea: "main_idea",
     mainidea: "main_idea",
@@ -345,7 +350,10 @@ export function coerceQuestionType(raw: unknown): ReadingQuestionType {
   if (aliasMap[key]) return aliasMap[key];
   if (CANONICAL_QUESTION_TYPES.has(key)) return key as ReadingQuestionType;
   if (EXAM_QUESTION_TYPES.has(key)) return key as ReadingQuestionType;
-  return "detail";
+  // Unsupported generated type: preserve its normalized identity so it is
+  // never silently relabeled to `detail` (design.md "unknown or new types
+  // never crash old articles"; the DB CHECK rejects it explicitly).
+  return key as ReadingQuestionType;
 }
 
 export function gradeHasChapters(grade: number, language: "en" | "zh"): boolean {
