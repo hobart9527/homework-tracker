@@ -19,3 +19,16 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Fixes on `3d86c82`: parent status changes rejected while root-cause edits stay allowed; the full frozen `SrsState` shape is required by a shared CHECK/RPC helper; completion requires published items and `item_type`/domain agreement, and published reading articles.
 - Verification: frozen Verify without a database `170 passed | 34 skipped` and prints `UNVERIFIABLE`; with a local PGlite socket database `34 passed | 1 skipped`; `tsc --noEmit` clean.
 - Re-review: `CODE REVIEW: PASS` on `3d86c829b613f2f910b344b633b1b46e56d207a0`; all three findings resolved, no fix-induced blocker. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; the PGlite run is supplemental evidence.
+
+## PREP-2
+
+- Independent review (anchasi `99ae3bf6-d386-4769-a779-dbb303118ed3`) on `3ca891e..25fa45d`: BLOCKED with 5 findings.
+  1. Daily mix never included Reading content.
+  2. English dictionary fallback provider was never wired.
+  3. `saveToVault=true` did not save a vocabulary card.
+  4. A correctly answered Guessing Flag was excluded from the Mistake Vault.
+  5. Lexicon lookup read inherited prototype properties.
+- Fixes on `9a16dbd`: Reading candidates from published SSAT/TOEFL articles; bounded OpenAI-compatible fallback; session-owned `prep_save_vocab_card` save with parent rejection; `flagged_guess` always eligible; own-property lexicon lookup.
+- Re-review: BLOCKED with 2 findings (Verbal-before-Reading starvation; missing provider-bound assertions).
+- Fixes on `704e890`: deterministic Verbal/Reading interleaving and provider config/timeout tests.
+- Final re-review: `CODE REVIEW: PASS` on `704e8903d21142662d96eafef9f4091a121a9d66`; 61 tests pass, `tsc --noEmit` clean, `worker-check` PASS.
