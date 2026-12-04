@@ -89,7 +89,39 @@ describe("parseMistakeCsv", () => {
   });
 
   it("splitCsvLine escapes doubled quotes inside quoted fields", () => {
-    expect(splitCsvLine('word,"say ""hi""",greeting')).toEqual(["word", 'say "hi"', "greeting"]);
+    expect(splitCsvLine('word,"say ""hi""",greeting')).toEqual({
+      ok: true,
+      fields: ["word", 'say "hi"', "greeting"],
+    });
+  });
+
+  it("an unmatched quote is a line-numbered error and produces no item", () => {
+    const { items, errors } = parseMistakeCsv(
+      'word,abate,"to lessen\nword,tenacious,holding fast'
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0].customSnapshot).toMatchObject({ word: "tenacious" });
+    expect(errors).toEqual([{ line: 1, reason: "unterminated quote" }]);
+  });
+
+  it("a quote after a closing quote is a line-numbered error and produces no item", () => {
+    const { items, errors } = parseMistakeCsv(
+      'word,abate,"to lessen"x\nword,tenacious,holding fast'
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0].customSnapshot).toMatchObject({ word: "tenacious" });
+    expect(errors).toEqual([
+      { line: 1, reason: "misplaced quote: characters after a closing quote" },
+    ]);
+  });
+
+  it("trailing whitespace after a closing quote is still valid", () => {
+    const { items, errors } = parseMistakeCsv('word,"abate" ,"to lessen"');
+    expect(errors).toEqual([]);
+    expect(items).toHaveLength(1);
+    expect(items[0].customSnapshot).toMatchObject({ word: "abate" });
   });
 });
 
@@ -484,6 +516,100 @@ describe("POST /api/prep/import/batch", () => {
 
     expect(response.status).toBe(401);
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("photo_ocr without a preview token is rejected before any RPC call", async () => {
+    const { supabase, rpc } = makeParentSupabase();
+    createClientMock.mockResolvedValue(supabase);
+
+    for (const previewToken of [undefined, "", "   "]) {
+      const response = await batchPOST(
+        jsonRequest("http://localhost/api/prep/import/batch", {
+          childId: "child-1",
+          source: "photo_ocr",
+          previewToken,
+          items: [
+            { domain: "verbal_synonym", customSnapshot: { kind: "question", prompt: "p", choices: ["A", "B"], answer: "A" } },
+          ],
+        })
+      );
+
+      expect(response.status).toBe(400);
+      const body = await response.json();
+      expect(body.error).toContain("preview token");
+    }
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("a photo_ocr token that is invalid or expired is rejected before the RPC", async () => {
+    const { supabase, rpc } = makeParentSupabase();
+    createClientMock.mockResolvedValue(supabase);
+
+    const expired = signOcrPreview(
+      { childId: "child-1", now: new Date(Date.now() - 16 * 60 * 1000), ttlMs: 60 * 1000 },
+      "unit-test-secret"
+    );
+    const expiredResponse = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        source: "photo_ocr",
+        previewToken: expired,
+        items: [
+          { domain: "verbal_synonym", customSnapshot: { kind: "question", prompt: "p", choices: ["A", "B"], answer: "A" } },
+        ],
+      })
+    );
+    expect(expiredResponse.status).toBe(401);
+
+    const invalidResponse = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        source: "photo_ocr",
+        previewToken: "not-a-token",
+        items: [
+          { domain: "verbal_synonym", customSnapshot: { kind: "question", prompt: "p", choices: ["A", "B"], answer: "A" } },
+        ],
+      })
+    );
+    expect(invalidResponse.status).toBe(401);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("a null RPC result is an explicit 500, never zero inserted", async () => {
+    const { supabase, rpc } = makeParentSupabase({
+      rpcOverride: async () => ({ data: null, error: null }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toContain("returned no result");
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("an RPC result without a numeric inserted count is an explicit 500", async () => {
+    const { supabase } = makeParentSupabase({
+      rpcOverride: async () => ({ data: { errors: [] }, error: null }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toContain("returned no result");
   });
 });
 

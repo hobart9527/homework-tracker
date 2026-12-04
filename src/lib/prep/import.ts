@@ -61,11 +61,19 @@ export type QuestionSnapshot = {
 
 export type ImportSnapshot = WordSnapshot | QuestionSnapshot;
 
-/** Splits one CSV line into fields, honoring double-quoted sections. */
-export function splitCsvLine(line: string): string[] {
+/**
+ * Splits one CSV line into fields, honoring double-quoted sections. Returns a
+ * quote-syntax error (unterminated quote, or characters after a closing
+ * quote) instead of fields when the line is malformed — a silent best-effort
+ * split would import corrupted content.
+ */
+export function splitCsvLine(
+  line: string
+): { ok: true; fields: string[] } | { ok: false; reason: string } {
   const fields: string[] = [];
   let current = "";
   let inQuotes = false;
+  let closedQuote = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (inQuotes) {
@@ -75,21 +83,32 @@ export function splitCsvLine(line: string): string[] {
           i += 1;
         } else {
           inQuotes = false;
+          closedQuote = true;
         }
       } else {
         current += ch;
       }
     } else if (ch === '"') {
+      if (closedQuote) {
+        return { ok: false, reason: "misplaced quote: characters after a closing quote" };
+      }
       inQuotes = true;
     } else if (ch === ",") {
       fields.push(current);
       current = "";
+      closedQuote = false;
+    } else if (closedQuote && ch !== " " && ch !== "\t") {
+      // Only whitespace may follow a closing quote before the next comma.
+      return { ok: false, reason: "misplaced quote: characters after a closing quote" };
     } else {
       current += ch;
     }
   }
+  if (inQuotes) {
+    return { ok: false, reason: "unterminated quote" };
+  }
   fields.push(current);
-  return fields.map((field) => field.trim());
+  return { ok: true, fields: fields.map((field) => field.trim()) };
 }
 
 export function parseMistakeCsv(text: string): {
@@ -105,7 +124,12 @@ export function parseMistakeCsv(text: string): {
     const line = rawLine.trim();
     if (line === "" || line.startsWith("#")) return;
 
-    const fields = splitCsvLine(line);
+    const split = splitCsvLine(line);
+    if (!split.ok) {
+      errors.push({ line: lineNumber, reason: split.reason });
+      return;
+    }
+    const fields = split.fields;
     const kind = (fields[0] ?? "").toLowerCase();
 
     if (kind === "word") {

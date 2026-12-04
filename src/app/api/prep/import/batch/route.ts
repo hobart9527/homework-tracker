@@ -64,9 +64,16 @@ export async function POST(request: Request) {
     );
   }
 
-  // A confirmed OCR preview carries its token; it must be valid and bound to
-  // this child before photo_ocr items are persisted.
-  if (importSource === "photo_ocr" && previewToken) {
+  // A confirmed OCR preview always carries its token, and the token must be
+  // valid and bound to this child before photo_ocr items are persisted. A
+  // missing or empty token is rejected, not silently skipped.
+  if (importSource === "photo_ocr") {
+    if (typeof previewToken !== "string" || previewToken.trim() === "") {
+      return NextResponse.json(
+        { error: "photo_ocr imports require a preview token" },
+        { status: 400 }
+      );
+    }
     const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!secret) {
       return NextResponse.json(
@@ -127,7 +134,19 @@ export async function POST(request: Request) {
       const mapped = mapPrepRpcError(error.message);
       return NextResponse.json({ error: mapped.error }, { status: mapped.status });
     }
-    inserted = typeof data?.inserted === "number" ? data.inserted : 0;
+    // A missing or malformed result can never mean "zero inserted": that would
+    // report failure as success, so it surfaces as an explicit 500.
+    if (
+      !data ||
+      typeof data !== "object" ||
+      typeof (data as { inserted?: unknown }).inserted !== "number"
+    ) {
+      return NextResponse.json(
+        { error: "prep_import_mistakes returned no result" },
+        { status: 500 }
+      );
+    }
+    inserted = data.inserted;
     if (Array.isArray(data?.errors)) {
       for (const entry of data.errors) {
         if (entry && typeof entry.index === "number" && typeof entry.reason === "string") {
