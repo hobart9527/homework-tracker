@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-12-04
+goal: Add the SSAT Quantitative Studio with deterministic math item generation, server grading, daily-mix integration, and child drill UI on top of the Phase 1 Prep Studio foundation.
