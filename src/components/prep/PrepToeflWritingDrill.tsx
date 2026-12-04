@@ -630,13 +630,20 @@ export default function PrepToeflWritingDrill() {
                       </button>
                     </div>
                   ) : (
-                    <p
-                      data-testid="toefl-writing-preparing"
-                      role="status"
-                      className="text-sm text-ink-500"
-                    >
-                      {t("prep.toeflWriting.preparing")}
-                    </p>
+                    <div data-testid="toefl-writing-preparing" role="status">
+                      <p className="text-sm text-ink-500">
+                        {t("prep.toeflWriting.preparing")}
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="toefl-writing-audio-retry"
+                        disabled={preparingAudio}
+                        onClick={() => void prepareAudio()}
+                        className="mt-2 rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4"
+                      >
+                        {t("prep.toeflWriting.retryAudio")}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
