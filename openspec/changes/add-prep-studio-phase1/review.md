@@ -32,3 +32,13 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Re-review: BLOCKED with 2 findings (Verbal-before-Reading starvation; missing provider-bound assertions).
 - Fixes on `704e890`: deterministic Verbal/Reading interleaving and provider config/timeout tests.
 - Final re-review: `CODE REVIEW: PASS` on `704e8903d21142662d96eafef9f4091a121a9d66`; 61 tests pass, `tsc --noEmit` clean, `worker-check` PASS.
+
+## PREP-3
+
+- Pre-review sync: PREP-2 was merged first, so PREP-3's branch merged integration (`e54712f`) and wired `applySuccessfulReview`/`applyFailedReview` into session completion instead of the temporary `vocabGrades` rejection; type seams were corrected to `PromiseLike` on `d5f752b`/`e8d7424`.
+- Independent review (anchasi `47d1d16f-0625-4e20-80b8-3b25df61c333`) on `d19323d..e8d7424`: BLOCKED with 3 findings.
+  1. `photo_ocr` imports skipped preview-token verification when the token was absent.
+  2. CSV parser accepted unterminated and misplaced quotes.
+  3. A `{ data: null, error: null }` import RPC result was reported as HTTP 200 `inserted:0`.
+- Fixes on `7dc259b` (token required, quote errors line-numbered, malformed result 500) and `fddf1e2` (quote opened inside an unquoted field rejected; full `MistakeImportResult` shape validated).
+- Final re-review: `CODE REVIEW: PASS` on `fddf1e21aa84a4e3422a1cbc65b9e02559ed6efb`; 87 tests pass, `tsc --noEmit` clean, `worker-check` PASS. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; no live database was exercised.
