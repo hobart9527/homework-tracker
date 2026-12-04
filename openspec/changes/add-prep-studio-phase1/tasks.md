@@ -32,7 +32,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 3. t2b-prep-mistakes-session-apis (Prep Backend B)
 
-- [ ] PREP-3: t2b-prep-mistakes-session-apis — Mistake Vault, CSV/photo import, session grading, Auto Check-in seam
+- [x] PREP-3: t2b-prep-mistakes-session-apis — Mistake Vault, CSV/photo import, session grading, Auto Check-in seam
+  - Done: source=fddf1e2 review=worker
   - Depends on: PREP-1
   - Reads: src/lib/prep/contracts.ts
   - Write scope: src/lib/prep/mistakes.ts, src/lib/prep/import.ts, src/lib/prep/session.ts, src/lib/auto-checkins.ts, src/app/api/prep/mistakes/route.ts, src/app/api/prep/import/batch/route.ts, src/app/api/prep/import/photo-ocr/route.ts, src/app/api/prep/sessions/complete/route.ts, tests/unit/prep-mistake-vault.test.ts, tests/unit/prep-import.test.ts, tests/unit/prep-session-checkin.test.ts
