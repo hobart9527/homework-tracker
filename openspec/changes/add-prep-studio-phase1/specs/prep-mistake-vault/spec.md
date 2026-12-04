@@ -26,7 +26,6 @@ The system SHALL create a Mistake Vault entry when a child answers incorrectly, 
 - **WHEN** a child flags a guess and answers correctly
 - **THEN** a Mistake Vault entry is created because the Guessing Flag itself is review evidence
 - **Verify:** npx vitest run tests/unit/prep-mistake-vault.test.ts
-- **Verify:** npx vitest run tests/unit/prep-mistake-vault.test.ts
 
 ### Requirement: Root-cause taxonomy
 
@@ -113,7 +112,12 @@ The system SHALL enforce row-level security so a child can read and update only 
 - **THEN** the system returns no rows for child B
 - **Verify:** npx vitest run tests/unit/prep-mistake-vault.test.ts
 
-#### Scenario: SCEN-VAULT-17 Parent manages household mistakes
-- **WHEN** a parent manages a Mistake Vault entry for a child they own
+#### Scenario: SCEN-VAULT-17 Parent reclassifies household mistakes
+- **WHEN** a parent changes the root cause of a Mistake Vault entry for a child they own
 - **THEN** the mutation succeeds and the change is visible to that child's next daily mix
 - **Verify:** npx vitest run tests/unit/prep-mistake-vault.test.ts
+
+#### Scenario: SCEN-VAULT-19 Parent cannot mark a child's mistake mastered
+- **WHEN** a parent calls the reclassification RPC with a status of `mastered` for a child they own
+- **THEN** the database rejects the mutation and the entry's status, next review time, and review streak are unchanged
+- **Verify:** npx vitest run tests/unit/prep-rls-policies.test.ts tests/integration/prep-rls.test.ts

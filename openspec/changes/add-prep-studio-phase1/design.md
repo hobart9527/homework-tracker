@@ -40,12 +40,20 @@ Rationale: migrations stay small enough to review and roll back; no window exist
 ### Decision: Child-owned rows are read-only to clients; all mutations go through checked RPCs
 
 - `prep_vocab_cards`, `prep_sessions`, and `prep_item_attempts` grant only `SELECT` to `authenticated`. Direct `INSERT/UPDATE/DELETE` is revoked. Writes happen through `SECURITY DEFINER` RPCs with an explicit `auth.uid()` child/parent check and `SET search_path = public`; service-role maintenance bypasses RLS as today. This prevents a child from writing `is_correct`, `completed_at`, or `srs_state` directly.
-- `prep_mistakes`, `prep_sessions`, `prep_item_attempts`, and `prep_vocab_cards` grant only `SELECT` to children and household parents; root-cause reclassification and private imports go through checked RPCs (`prep_reclassify_mistake`, `prep_import_mistakes`, `prep_save_vocab_card`), not direct table DML.
+- `prep_mistakes`, `prep_sessions`, `prep_item_attempts`, and `prep_vocab_cards` grant only `SELECT` to children and household parents; root-cause reclassification and private imports go through checked RPCs, not direct table DML.
+- Checked RPC surface (all `SECURITY DEFINER`, `SET search_path = public`, explicit `auth.uid()` ownership check, `REVOKE ALL ... FROM PUBLIC, anon`, `GRANT EXECUTE ... TO authenticated`):
+  - `prep_save_vocab_card(p_child_id uuid, p_word text, p_payload jsonb) returns jsonb` — caller must equal `p_child_id`; normalizes word lower/trim; upserts `(child_id, word)`; rejects `srsState`; absent fields preserve stored values.
+  - `prep_start_session(p_child_id uuid, p_session_mode text, p_prep_track text) returns jsonb` — caller must equal `p_child_id`; mode/track whitelist.
+  - `prep_reclassify_mistake(p_mistake_id uuid, p_root_cause text, p_status text) returns jsonb` — a child may set root cause and status for their own entry; a household parent may set root cause only and a non-null `p_status` from a parent raises `PREP_FORBIDDEN`. Review scheduling (`next_review_at`, `review_streak`) is never writable.
+  - `prep_import_mistakes(p_child_id uuid, p_items jsonb, p_source text) returns jsonb` — household parent only; per-row validation with `inserted` + indexed errors; at most 500 rows; source whitelist.
+- Rejections raise; handlers branch on `PREP_FORBIDDEN`, `PREP_INPUT_INVALID`, `PREP_CONFIG_FORBIDDEN`, `PREP_SESSION_NOT_FOUND`, `PREP_SESSION_FORBIDDEN`, `PREP_ITEM_NOT_FOUND:<id>`, `PREP_CARD_NOT_FOUND:<id>`, `PREP_SRS_CONFLICT:<id>`.
 - `prep_verbal_items` is curriculum: children select published global items plus their household's private published items; parents create/update/delete only their own private items; global items are service-role only.
 - `children` Prep columns are parent-managed. A `BEFORE UPDATE OF prep_enabled, prep_tracks, prep_daily_minutes, prep_weekend_minutes` trigger raises when `auth.uid() = OLD.id`, because the existing child row-update policy (`061_child_rls_children_reading_level.sql:19`) otherwise allows any own row column to change.
 - Existing reading/learning tables are unchanged by this policy change.
 
 Rationale: RLS row ownership answers "whose row", not "which columns may change". Column-level protection needs triggers or RPC-only writes, and the Prep tables are new so RPC-only is cheap. Alternative considered: column grants; rejected because a table-wide `UPDATE` grant already held by `authenticated` is not narrowed by column revokes without auditing every existing child write path.
+
+Parent status ruling: SCEN-SESS-18's "review state" covers mastery status and queue eligibility, not only vocabulary `srs_state`. A parent may correct the root-cause label (VAULT-05) but must not mark a child's entry `mastered`, because that removes it from the due queue without child evidence.
 
 ### Decision: Server-authoritative grading with one completion RPC and an explicit SRS protocol
 
@@ -67,7 +75,15 @@ complete_prep_session(
 -- server-only:
 REVOKE EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) FROM authenticated, anon;
 GRANT EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) TO service_role;
+REVOKE EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) FROM PUBLIC;
 ```
+
+Completion validation:
+- The session row is locked `FOR UPDATE`; a replay with `completed_at` already set returns `already_completed` with the summary recomputed from stored attempts and `vocabApplied = 0`, and writes no attempt, mistake, SRS, or check-in row.
+- Every verbal item must be `status = 'published'` and its `item_type` must match the answer domain (`verbal_synonym` → `synonym`, `verbal_analogy` → `analogy`), in addition to the existing global/household ownership check.
+- Every reading question must belong to a `reading_articles` row with `status = 'published'`; a draft article's question is rejected.
+- Every `nextState` must contain the full frozen `SrsState` shape. The vocabulary CHECK constraint requires `schemaVersion = 1`, numeric `revision`, `intervalDays`, `ease`, `reps`, `lapses`, string `dueAt`, and string-or-null `lastReviewedAt`; the RPC also validates the shape before updating and raises `PREP_INPUT_INVALID` otherwise, rolling back the whole completion.
+- A matching item or card that is missing, unpublished, mismatched, or outside the child's household raises `PREP_ITEM_NOT_FOUND`/`PREP_CARD_NOT_FOUND`; a stale revision raises `PREP_SRS_CONFLICT`.
 
 Frozen TypeScript contract (`src/lib/prep/contracts.ts`, owned by the schema packet and consumed as a read-only interface by the backend packets):
 

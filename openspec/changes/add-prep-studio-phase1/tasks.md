@@ -10,7 +10,7 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
   - Write scope: supabase/migrations/071_prep_studio_core_tables.sql, supabase/migrations/072_reading_exam_profiles.sql, supabase/migrations/073_prep_session_completion.sql, src/lib/supabase/types.ts, src/lib/prep/contracts.ts, tests/unit/prep-schema.test.ts, tests/unit/prep-rls-policies.test.ts, tests/unit/prep-contracts.test.ts, tests/integration/prep-rls.test.ts
   - Entry: supabase/migrations/071_prep_studio_core_tables.sql
   - Verify with: npx vitest run tests/unit/prep-schema.test.ts tests/unit/prep-rls-policies.test.ts tests/unit/prep-contracts.test.ts tests/integration/prep-rls.test.ts
-  - Scenarios: SCEN-ACT-01, SCEN-ACT-10, SCEN-VOC-09, SCEN-VOC-10, SCEN-VOC-12, SCEN-READ-01, SCEN-READ-02, SCEN-VAULT-16, SCEN-VAULT-17, SCEN-SESS-15, SCEN-SESS-16, SCEN-SESS-18
+  - Scenarios: SCEN-ACT-01, SCEN-ACT-10, SCEN-VOC-09, SCEN-VOC-10, SCEN-VOC-12, SCEN-READ-01, SCEN-READ-02, SCEN-VAULT-16, SCEN-VAULT-17, SCEN-VAULT-19, SCEN-SESS-15, SCEN-SESS-16, SCEN-SESS-18, SCEN-SESS-20, SCEN-SESS-21
   - Est: L
   - Risk-surface: persistence, auth
   - Required: yes

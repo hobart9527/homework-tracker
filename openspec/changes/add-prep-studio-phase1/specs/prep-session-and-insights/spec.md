@@ -119,7 +119,7 @@ Prep Session, attempt, and insight data SHALL be protected by row-level security
 
 ### Requirement: Trusted completion boundary
 
-Only the server completion handler SHALL invoke the session-completion routine. Direct client invocation SHALL be denied by database execute privileges, and a parent SHALL NOT complete a child's Prep Session or mutate review state.
+Only the server completion handler SHALL invoke the session-completion routine. Direct client invocation SHALL be denied by database execute privileges, and a parent SHALL NOT complete a child's Prep Session or mutate review state, including vocabulary SRS scheduling and Mistake Vault mastery status or queue eligibility.
 
 #### Scenario: SCEN-SESS-18 Client cannot invoke completion RPC directly
 - **WHEN** an authenticated child calls the completion routine directly instead of through the server handler
@@ -130,3 +130,13 @@ Only the server completion handler SHALL invoke the session-completion routine. 
 - **WHEN** a parent submits a session completion for a child in their household
 - **THEN** the handler rejects the request with an authorization error and the child's session remains unchanged
 - **Verify:** npx vitest run tests/unit/prep-session-checkin.test.ts
+
+#### Scenario: SCEN-SESS-20 Malformed SRS transition rejected
+- **WHEN** the completion routine receives a `nextState` that is missing `dueAt`, interval, ease, repetitions, lapses, or schema version
+- **THEN** the database rejects the whole completion, the session stays incomplete, and no attempt, mistake, or SRS row changes
+- **Verify:** npx vitest run tests/unit/prep-rls-policies.test.ts tests/integration/prep-rls.test.ts
+
+#### Scenario: SCEN-SESS-21 Unpublished or mismatched item rejected
+- **WHEN** a completion references a draft or archived curriculum item, a synonym item submitted as an analogy (or vice versa), or a reading question from a draft article
+- **THEN** the database rejects the item reference, records no attempt, and does not grade the forged item
+- **Verify:** npx vitest run tests/unit/prep-rls-policies.test.ts tests/integration/prep-rls.test.ts
