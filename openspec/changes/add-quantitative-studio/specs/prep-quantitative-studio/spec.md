@@ -49,11 +49,11 @@ Generated items SHALL be persisted in `prep_quantitative_items` with a unique id
 
 ### Requirement: Quantitative drill endpoint
 
-`POST /api/prep/quantitative` SHALL serve a requested number of items to a child with `prep_enabled` and the `ssat` track, or to an owning parent. It SHALL verify identity with `supabase.auth.getUser()`, persist generated items through the trusted server client, and return only safe fields (`id`, `domain`, `difficulty`, `stem`, `options`). It SHALL never return `correct_answer` or `explanation` before grading.
+`POST /api/prep/quantitative` SHALL serve a requested number of items to a child with `prep_enabled` and the `ssat` track, or to an owning parent. It SHALL accept optional `itemIds` and `mistakeIds` so a launched session plan executes scheduled quantitative items and due mistake re-drills instead of a fresh listing. It SHALL verify identity with `supabase.auth.getUser()`, persist generated items through the trusted server client, and return only safe fields (`id`, `domain`, `difficulty`, `stem`, `options`). It SHALL never return `correct_answer`, `explanation`, or `trap_types` before grading.
 
 #### Scenario: SCEN-QS-08 Child receives safe items
 - **WHEN** an eligible child requests three quantitative items
-- **THEN** the response contains three items with safe fields only and no answer or explanation
+- **THEN** the response contains three items with safe fields only and no answer, explanation, or trap metadata
 - **Verify:** npx vitest run tests/unit/prep-quantitative-route.test.ts
 
 #### Scenario: SCEN-QS-09 Ineligible child denied
@@ -100,9 +100,19 @@ For a child with the `ssat` track, the Adaptive Daily Mix SHALL include quantita
 - **Verify:** npx vitest run tests/unit/prep-daily-mix.test.ts
 
 #### Scenario: SCEN-QS-16 Quantitative mistakes re-drill
-- **WHEN** a quantitative mistake is due for review
-- **THEN** it appears in the Mistake Vault queue and the Daily Mix before new quantitative items
-- **Verify:** npx vitest run tests/unit/prep-daily-mix.test.ts
+- **WHEN** a quantitative mistake is due for review and the child launches the quantitative drill from the Daily Mix
+- **THEN** the queue entry reaches `/prep/quantitative`, the drill requests that mistake's item, and it is practiced before any newly generated item
+- **Verify:** npx vitest run tests/unit/prep-daily-mix.test.ts tests/unit/prep-quantitative-route.test.ts tests/unit/prep-quantitative-ui.test.ts
+
+#### Scenario: SCEN-QS-23 Scheduled quantitative plan executes
+- **WHEN** the launcher hands `/prep/quantitative` a session plan containing `quantitative` entries
+- **THEN** the drill requests exactly those item ids, in plan order, instead of generating a substitute listing
+- **Verify:** npx vitest run tests/unit/prep-quantitative-route.test.ts tests/unit/prep-quantitative-ui.test.ts
+
+#### Scenario: SCEN-QS-24 Mistake re-drill resolves to its item
+- **WHEN** the drill supplies due `mistake_redrill` ids from the plan
+- **THEN** the server returns the stored quantitative items those mistakes reference and ignores non-quantitative mistakes
+- **Verify:** npx vitest run tests/unit/prep-quantitative-route.test.ts
 
 ### Requirement: Quantitative child drill UI
 

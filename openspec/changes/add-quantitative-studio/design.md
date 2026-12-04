@@ -55,3 +55,9 @@ type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease
 type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };
 type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number; items: Array<{ itemRefId: string; domain: PrepDomain; isCorrect: boolean; actionState: PrepActionState; explanation: string | null }> };
 ```
+
+## Review amendment (answer metadata and scheduled queues)
+
+`trap_types` is retained server-side but is never granted to `authenticated`: it is aligned with `options` and a `null` entry marks the correct option, so exposing it leaks the key. The migration grants only `id, template_id, domain, difficulty, stem, options, status, created_at`; the route's safe projection already excludes it.
+
+The drill executes scheduled content, not only a fresh listing. `POST /api/prep/quantitative` accepts optional `itemIds` and `mistakeIds`: item ids resolve directly, mistake ids resolve through `prep_mistakes` filtered to `domain = 'quantitative'` and their stored `item_ref_id`, and non-quantitative mistakes are ignored. `/prep/quantitative` reads the launcher's session plan, passes scheduled `quantitative` and `mistake_redrill` refs in plan order, and only generates a fresh set when the plan has none. This keeps the due-mistake-first ordering meaningful on the quantitative page.
