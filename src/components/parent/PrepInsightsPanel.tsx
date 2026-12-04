@@ -5,8 +5,12 @@ import { Card } from "@/components/ui/Card";
 import type { ReadingQuestionType } from "@/lib/reading/types";
 import {
   describeInsightsLoadFailure,
+  describeScoreBandLoadFailure,
   fetchParentPrepInsights,
+  fetchParentPrepScoreBand,
   type ParentPrepInsights,
+  type ParentScoreBand,
+  type ScoreBandSection,
   type VocabSeriesPoint,
 } from "./prepParentClient";
 
@@ -187,12 +191,205 @@ export function PrepInsightsPanel({
       </Card>
 
       <QuestionTypesCard insights={insights} />
+      <ScoreBandCard childId={childId} />
       <ToeflWritingCard insights={insights} />
       <ToeflSpeakingCard insights={insights} />
       <VocabularyCard insights={insights} />
       <WpmCard insights={insights} />
       <SkipGuessCard insights={insights} />
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Score-band estimate (parent-only; loaded from GET /api/prep/score-band)
+// ---------------------------------------------------------------------------
+
+type ScoreBandLoadState =
+  | { phase: "loading" }
+  | { phase: "error"; status: number }
+  | { phase: "ready"; band: ParentScoreBand };
+
+const CONFIDENCE_LABELS: Record<"low" | "medium" | "high", string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+};
+
+function insufficientText(section: Extract<ScoreBandSection, { status: "insufficient_data" }>): string {
+  switch (section.reason) {
+    case "no_graded_rubric":
+      return `数据不足（已评分 ${section.sampleSize} 份）`;
+    case "no_answers":
+    case "fewer_than_five_answers":
+      return `数据不足（已答 ${section.sampleSize} 题）`;
+    default:
+      return "暂无足够数据";
+  }
+}
+
+function ScoreBandRow({
+  label,
+  section,
+  testId,
+}: {
+  label: string;
+  section: ScoreBandSection;
+  testId: string;
+}) {
+  if (section.status === "insufficient_data") {
+    return (
+      <div
+        className="flex items-center justify-between gap-2 text-ui-sm text-ink-500"
+        data-testid={testId}
+        data-status="insufficient_data"
+      >
+        <dt>{label}</dt>
+        <dd>{insufficientText(section)}</dd>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="flex items-center justify-between gap-2 text-ui-sm"
+      data-testid={testId}
+      data-status="estimated"
+    >
+      <dt className="text-ink-600">{label}</dt>
+      <dd className="text-right font-medium text-forest-800">
+        {section.band.low}–{section.band.high}
+        <span className="ml-2 font-normal text-ink-500">
+          置信度 {CONFIDENCE_LABELS[section.confidence]} · 样本 {section.sampleSize}
+        </span>
+      </dd>
+    </div>
+  );
+}
+
+function ScoreBandCard({ childId }: { childId: string }) {
+  const [state, setState] = useState<ScoreBandLoadState>({ phase: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ phase: "loading" });
+    fetchParentPrepScoreBand(childId).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setState({ phase: "ready", band: result.band });
+      } else {
+        setState({ phase: "error", status: result.status });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [childId, attempt]);
+
+  return (
+    <Card data-testid="insights-score-band">
+      <div className="space-y-3">
+        <div>
+          <h2 className="font-bold text-forest-700">分数区间估算</h2>
+          <p className="mt-1 text-ui-xs text-ink-500" data-testid="score-band-estimate-label">
+            估算区间（非官方分数），仅供家长参考，不是考试机构给出的成绩。
+          </p>
+        </div>
+
+        {state.phase === "loading" ? (
+          <p className="text-ui-sm text-ink-500" data-testid="score-band-loading">
+            正在加载分数区间…
+          </p>
+        ) : state.phase === "error" ? (
+          <div className="space-y-2 text-center">
+            <p className="text-ui-sm text-coral-600" role="alert" data-testid="score-band-error">
+              {describeScoreBandLoadFailure(state.status)}
+            </p>
+            <button
+              type="button"
+              onClick={() => setAttempt((value) => value + 1)}
+              data-testid="score-band-retry"
+              className="rounded-radius-md border-2 border-forest-200 px-space-4 py-space-2 text-ui-sm font-medium text-forest-600 min-h-[44px] hover:bg-forest-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+            >
+              重试
+            </button>
+          </div>
+        ) : (
+          <>
+            {state.band.truncated ? (
+              <p className="text-ui-xs text-honey-700" data-testid="score-band-truncated">
+                记录量较大，估算仅覆盖部分记录，实际数据可能更多。
+              </p>
+            ) : null}
+
+            <section aria-labelledby="score-band-ssat-heading" className="space-y-2">
+              <h3 id="score-band-ssat-heading" className="text-ui-sm font-bold text-forest-700">
+                SSAT
+              </h3>
+              <dl className="space-y-2">
+                <ScoreBandRow
+                  label="词汇"
+                  section={state.band.ssat.sections.verbal}
+                  testId="score-band-ssat-verbal"
+                />
+                <ScoreBandRow
+                  label="数学"
+                  section={state.band.ssat.sections.quantitative}
+                  testId="score-band-ssat-quantitative"
+                />
+                <ScoreBandRow
+                  label="阅读"
+                  section={state.band.ssat.sections.reading}
+                  testId="score-band-ssat-reading"
+                />
+                <ScoreBandRow
+                  label="总分"
+                  section={state.band.ssat.total}
+                  testId="score-band-ssat-total"
+                />
+              </dl>
+            </section>
+
+            <section aria-labelledby="score-band-toefl-heading" className="space-y-2">
+              <h3 id="score-band-toefl-heading" className="text-ui-sm font-bold text-forest-700">
+                TOEFL
+              </h3>
+              <dl className="space-y-2">
+                <ScoreBandRow
+                  label="阅读"
+                  section={state.band.toefl.sections.reading}
+                  testId="score-band-toefl-reading"
+                />
+                <ScoreBandRow
+                  label="听力"
+                  section={state.band.toefl.sections.listening}
+                  testId="score-band-toefl-listening"
+                />
+                <ScoreBandRow
+                  label="写作"
+                  section={state.band.toefl.sections.writing}
+                  testId="score-band-toefl-writing"
+                />
+                <ScoreBandRow
+                  label="口语"
+                  section={state.band.toefl.sections.speaking}
+                  testId="score-band-toefl-speaking"
+                />
+                <ScoreBandRow
+                  label="总分"
+                  section={state.band.toefl.total}
+                  testId="score-band-toefl-total"
+                />
+              </dl>
+            </section>
+
+            <p className="text-ui-xs text-ink-500" data-testid="score-band-method">
+              方法：{state.band.method} · {state.band.note}
+            </p>
+          </>
+        )}
+      </div>
+    </Card>
   );
 }
 

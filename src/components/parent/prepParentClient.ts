@@ -26,10 +26,16 @@ import type {
   ToeflWritingInsightGroup,
   VocabSeriesPoint,
 } from "@/app/api/prep/parent-insights/route";
+import type {
+  ParentScoreBand,
+  ScoreBandSection,
+} from "@/app/api/prep/score-band/route";
 
 export type {
   ParentPrepInsights,
+  ParentScoreBand,
   QuestionTypeInsightRow,
+  ScoreBandSection,
   ToeflSpeakingInsightGroup,
   ToeflWritingInsightGroup,
   VocabSeriesPoint,
@@ -227,6 +233,111 @@ export function describeInsightsLoadFailure(status: number): string {
       return "网络错误，请检查网络后重试。";
     default:
       return "洞察加载失败，请稍后重试。";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/prep/score-band
+// ---------------------------------------------------------------------------
+
+function isScoreBandSection(value: unknown): value is ScoreBandSection {
+  const section = value as ScoreBandSection | null;
+  if (section == null || typeof section !== "object") return false;
+  if (section.status === "estimated") {
+    return (
+      section.band != null &&
+      typeof section.band.low === "number" &&
+      typeof section.band.high === "number" &&
+      (section.confidence === "low" ||
+        section.confidence === "medium" ||
+        section.confidence === "high") &&
+      typeof section.sampleSize === "number" &&
+      section.method === "accuracy_heuristic_v1"
+    );
+  }
+  if (section.status === "insufficient_data") {
+    return (
+      typeof section.sampleSize === "number" &&
+      typeof section.reason === "string"
+    );
+  }
+  return false;
+}
+
+function isScoreBandGroup(value: unknown, keys: string[]): boolean {
+  const group = value as
+    | { sections?: Record<string, unknown>; total?: unknown }
+    | null;
+  return (
+    group != null &&
+    typeof group === "object" &&
+    group.sections != null &&
+    typeof group.sections === "object" &&
+    keys.every((key) => isScoreBandSection(group.sections![key])) &&
+    isScoreBandSection(group.total)
+  );
+}
+
+/**
+ * Validates the score-band response. A 200 with a malformed payload is a
+ * failure: the dashboard must never render a fabricated or partial band.
+ */
+function parseParentScoreBand(raw: unknown): ParentScoreBand | null {
+  if (raw == null || typeof raw !== "object") return null;
+  const value = raw as ParentScoreBand;
+  if (
+    typeof value.childId !== "string" ||
+    typeof value.generatedAt !== "string" ||
+    typeof value.windowDays !== "number" ||
+    typeof value.windowStart !== "string" ||
+    typeof value.truncated !== "boolean" ||
+    value.official !== false ||
+    value.method !== "accuracy_heuristic_v1" ||
+    typeof value.note !== "string" ||
+    !isScoreBandGroup(value.ssat, ["verbal", "quantitative", "reading"]) ||
+    !isScoreBandGroup(value.toefl, ["reading", "listening", "writing", "speaking"])
+  ) {
+    return null;
+  }
+  return value;
+}
+
+export async function fetchParentPrepScoreBand(
+  childId: string
+): Promise<{ ok: true; band: ParentScoreBand } | FetchFailure> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/prep/score-band?childId=${encodeURIComponent(childId)}`
+    );
+  } catch {
+    return { ok: false, status: 0, serverMessage: null };
+  }
+  const payload = await readJson(response);
+  if (!response.ok) {
+    return { ok: false, status: response.status, serverMessage: serverMessageOf(payload) };
+  }
+  const band = parseParentScoreBand(payload);
+  if (!band) {
+    return { ok: false, status: response.status, serverMessage: "malformed response" };
+  }
+  return { ok: true, band };
+}
+
+export function describeScoreBandLoadFailure(status: number): string {
+  switch (status) {
+    case 400:
+      return "请求无效，请重新选择孩子后再试。";
+    case 401:
+      return "登录已过期，请重新登录。";
+    case 403:
+      return "没有权限查看这个孩子的分数区间。";
+    case 404:
+      return "找不到这个孩子。";
+    case 0:
+      return "网络错误，请检查网络后重试。";
+    default:
+      return "分数区间暂时无法加载。";
   }
 }
 

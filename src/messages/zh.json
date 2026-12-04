@@ -378,7 +378,28 @@
     },
     "prep": {
       "insightsTitle": "Prep 学习洞察",
-      "settingsTitle": "Prep 设置"
+      "settingsTitle": "Prep 设置",
+      "scoreBand": {
+        "title": "分数区间估算",
+        "estimateLabel": "估算区间（非官方分数），仅供家长参考，不是考试机构给出的成绩。",
+        "confidenceLow": "低",
+        "confidenceMedium": "中",
+        "confidenceHigh": "高",
+        "sampleSize": "样本 {count}",
+        "method": "方法：{method}",
+        "insufficientAnswers": "数据不足（已答 {count} 题）",
+        "insufficientRubric": "数据不足（已评分 {count} 份）",
+        "insufficientSection": "暂无足够数据",
+        "sections": {
+          "verbal": "词汇",
+          "quantitative": "数学",
+          "reading": "阅读",
+          "listening": "听力",
+          "writing": "写作",
+          "speaking": "口语",
+          "total": "总分"
+        }
+      }
     }
   },
   "reading": {

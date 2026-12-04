@@ -378,7 +378,28 @@
     },
     "prep": {
       "insightsTitle": "Prep Insights",
-      "settingsTitle": "Prep Settings"
+      "settingsTitle": "Prep Settings",
+      "scoreBand": {
+        "title": "Estimated score band",
+        "estimateLabel": "Estimated range (not an official score). For parent reference only; it is not issued by an exam board.",
+        "confidenceLow": "Low",
+        "confidenceMedium": "Medium",
+        "confidenceHigh": "High",
+        "sampleSize": "Sample {count}",
+        "method": "Method: {method}",
+        "insufficientAnswers": "Not enough data ({count} answered)",
+        "insufficientRubric": "Not enough data ({count} graded)",
+        "insufficientSection": "Not enough data yet",
+        "sections": {
+          "verbal": "Verbal",
+          "quantitative": "Quantitative",
+          "reading": "Reading",
+          "listening": "Listening",
+          "writing": "Writing",
+          "speaking": "Speaking",
+          "total": "Total"
+        }
+      }
     }
   },
   "reading": {
