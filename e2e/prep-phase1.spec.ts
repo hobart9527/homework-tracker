@@ -26,8 +26,13 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
 const PARENT_PASSCODE = process.env.E2E_PREP_PARENT_PASSCODE ?? "6666";
-const CHILD_NAME = process.env.E2E_PREP_CHILD_NAME ?? "E2E Prep Child";
 const CHILD_PASSCODE = process.env.E2E_PREP_CHILD_PASSCODE ?? "1234";
+// Every run gets its own child: tests mutate prep_enabled and import rows,
+// so a shared child would have its real data altered or deleted. The default
+// name carries this run's id; an explicit E2E_PREP_CHILD_NAME that already
+// exists makes provisioning fail instead of reusing it.
+const RUN_ID = crypto.randomUUID().slice(0, 8);
+const CHILD_NAME = process.env.E2E_PREP_CHILD_NAME ?? `E2E Prep Child ${RUN_ID}`;
 
 let admin: SupabaseClient;
 let parentId = "";
@@ -57,57 +62,68 @@ async function provision() {
       email_confirm: true,
     });
     if (authError) throw new Error(`E2E: parent auth user failed: ${authError.message}`);
+    // parents columns come from migration 001 (no nickname column exists).
     const { error: insertError } = await admin
       .from("parents")
-      .insert({ id, passcode: PARENT_PASSCODE, nickname: "E2E Prep Parent" });
+      .insert({ id, passcode: PARENT_PASSCODE });
     if (insertError) throw new Error(`E2E: parent row failed: ${insertError.message}`);
     parentId = id;
     createdParentId = id;
   }
 
-  const { data: childRows, error: childLookupError } = await admin
+  // Dedicated child only. Reusing an existing child would let the tests
+  // mutate prep_enabled and let cleanup delete rows they did not create.
+  const { data: existingChildren, error: childLookupError } = await admin
     .from("children")
     .select("id")
     .eq("parent_id", parentId)
     .eq("name", CHILD_NAME)
     .limit(1);
   if (childLookupError) throw new Error(`E2E: child lookup failed: ${childLookupError.message}`);
-  if (childRows?.[0]?.id) {
-    childId = childRows[0].id;
-  } else {
-    const { data: authData, error: authError } = await admin.auth.admin.createUser({
-      email: `e2e-prep-child-${Date.now()}@child.local`,
-      password: normalizePasscode(CHILD_PASSCODE),
-      email_confirm: true,
-    });
-    if (authError || !authData.user) {
-      throw new Error(`E2E: child auth user failed: ${authError?.message}`);
-    }
-    const id = authData.user.id;
-    const { error: emailError } = await admin.auth.admin.updateUserById(id, {
-      email: `${id}@child.local`,
-      email_confirm: true,
-    });
-    if (emailError) throw new Error(`E2E: child email finalize failed: ${emailError.message}`);
-    const { error: childError } = await admin.from("children").insert({
-      id,
-      parent_id: parentId,
-      name: CHILD_NAME,
-      age: 12,
-      gender: "female",
-      password_hash: "e2e-managed-by-auth",
-      avatar: "🦊",
-      prep_enabled: false,
-    });
-    if (childError) throw new Error(`E2E: child row failed: ${childError.message}`);
-    childId = id;
-    createdChildId = id;
+  if (existingChildren && existingChildren.length > 0) {
+    throw new Error(
+      `E2E: a child named "${CHILD_NAME}" already exists under the test parent; ` +
+        `refusing to reuse shared data (pick another E2E_PREP_CHILD_NAME)`
+    );
   }
+
+  const { data: authData, error: authError } = await admin.auth.admin.createUser({
+    email: `e2e-prep-child-${RUN_ID}@child.local`,
+    password: normalizePasscode(CHILD_PASSCODE),
+    email_confirm: true,
+  });
+  if (authError || !authData.user) {
+    throw new Error(`E2E: child auth user failed: ${authError?.message}`);
+  }
+  const id = authData.user.id;
+  const { error: emailError } = await admin.auth.admin.updateUserById(id, {
+    email: `${id}@child.local`,
+    email_confirm: true,
+  });
+  if (emailError) throw new Error(`E2E: child email finalize failed: ${emailError.message}`);
+  const { error: childError } = await admin.from("children").insert({
+    id,
+    parent_id: parentId,
+    name: CHILD_NAME,
+    age: 12,
+    gender: "female",
+    password_hash: "e2e-managed-by-auth",
+    avatar: "🦊",
+    prep_enabled: false,
+  });
+  if (childError) throw new Error(`E2E: child row failed: ${childError.message}`);
+  childId = id;
+  createdChildId = id;
 }
 
 async function cleanup() {
+  // Only records this run created are removed, by their captured ids. The
+  // children row goes first: prep_* tables, homeworks and check-ins cascade
+  // from it, and deleting the child's auth user alone would orphan it
+  // (children.id has no FK to auth.users).
   if (createdChildId) {
     try {
+      await admin.from("children").delete().eq("id", createdChildId);
       await admin.auth.admin.deleteUser(createdChildId);
     } catch {
       // best-effort cleanup
@@ -655,13 +671,15 @@ test.describe("Parent import drawer", () => {
     // The row landed in the Mistake Vault for this child only.
     const { data: rows } = await admin
       .from("prep_mistakes")
-      .select("child_id, domain, source, custom_snapshot")
+      .select("id, child_id, source, custom_snapshot")
       .eq("child_id", childId)
       .eq("source", "csv_import")
-      .order("created_at", { ascending: false })
-      .limit(1);
+      .order("created_at", { ascending: false });
     expect(rows?.[0]?.custom_snapshot?.word).toBe("e2eabate");
-    await admin.from("prep_mistakes").delete().eq("child_id", childId).eq("source", "csv_import");
+    // Cleanup removes only the rows this run inserted, by their ids.
+    const insertedIds = (rows ?? []).map((row) => row.id);
+    expect(insertedIds.length).toBeGreaterThan(0);
+    await admin.from("prep_mistakes").delete().in("id", insertedIds);
   });
 
   test("a rejected batch shows the failure and claims no success", async ({ page }) => {
