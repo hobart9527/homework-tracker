@@ -92,6 +92,18 @@ export type QuantitativeAccuracyRow = {
   accuracy: number | null;
 };
 
+export type ListeningAccuracyRow = {
+  /** Stable key: `listening:<question type>`. */
+  key: string;
+  /** The stored TOEFL Listening question type. */
+  questionType: string;
+  correct: number;
+  incorrect: number;
+  skipped: number;
+  /** correct / (correct + incorrect), rounded to 4dp; null when nothing was answered. */
+  accuracy: number | null;
+};
+
 export type ParentPrepInsights = {
   childId: string;
   generatedAt: string;
@@ -115,6 +127,21 @@ export type ParentPrepInsights = {
   quantitative: {
     rows: QuantitativeAccuracyRow[];
     /** Quantitative attempts whose item row could not be resolved. */
+    unclassified: number;
+  };
+  /**
+   * Listening accuracy for the same window. The group is always present; a
+   * child with no listening attempts gets zeroed totals and no rows, never an
+   * error (SCEN-LIST-20). Keys and transcripts are never selected.
+   */
+  listening: {
+    correct: number;
+    incorrect: number;
+    skipped: number;
+    /** correct / (correct + incorrect), rounded to 4dp; null when nothing was answered. */
+    accuracy: number | null;
+    rows: ListeningAccuracyRow[];
+    /** Listening attempts whose question row could not be resolved. */
     unclassified: number;
   };
   vocabulary: {
@@ -643,6 +670,75 @@ export async function GET(request: Request) {
     );
 
   // -------------------------------------------------------------------------
+  // Listening accuracy by question type (SCEN-LIST-20). The attempt domain is
+  // `listening`; the question row owns the type. Keys and transcript are never
+  // selected.
+  // -------------------------------------------------------------------------
+
+  const listeningIds = [
+    ...new Set(
+      prepAttempts
+        .filter((row) => row.domain === "listening")
+        .map((row) => row.item_ref_id)
+    ),
+  ];
+  const listeningTypeById = new Map<string, string>();
+  for (let i = 0; i < listeningIds.length; i += 100) {
+    const chunk = listeningIds.slice(i, i + 100);
+    const { data: questions, error: questionsError } = await supabase
+      .from("prep_listening_questions")
+      .select("id, question_type")
+      .in("id", chunk);
+    if (questionsError) {
+      return NextResponse.json({ error: questionsError.message }, { status: 500 });
+    }
+    for (const question of questions ?? []) {
+      listeningTypeById.set(question.id, question.question_type);
+    }
+  }
+
+  const listeningBuckets = new Map<string, ScoreableAttempt[]>();
+  let listeningUnclassified = 0;
+  for (const row of prepAttempts) {
+    if (row.domain !== "listening") continue;
+    const questionType = listeningTypeById.get(row.item_ref_id);
+    if (!questionType) {
+      listeningUnclassified += 1;
+      continue;
+    }
+    const bucket = listeningBuckets.get(questionType) ?? [];
+    bucket.push({
+      isCorrect: row.is_correct === true,
+      actionState: row.action_state as PrepActionState,
+    });
+    listeningBuckets.set(questionType, bucket);
+  }
+
+  const listeningRows: ListeningAccuracyRow[] = [...listeningBuckets.entries()]
+    .map(([questionType, attempts]) => {
+      const score = scoreAttempts(attempts);
+      const answered = score.correct + score.incorrect;
+      return {
+        key: `listening:${questionType}`,
+        questionType,
+        correct: score.correct,
+        incorrect: score.incorrect,
+        skipped: score.skipped,
+        accuracy: answered === 0 ? null : roundTo(score.rawAccuracy, 4),
+      };
+    })
+    .sort((a, b) => a.questionType.localeCompare(b.questionType));
+
+  const listeningTotal = scoreAttempts(
+    prepAttempts
+      .filter((row) => row.domain === "listening")
+      .map((row) => ({
+        isCorrect: row.is_correct === true,
+        actionState: row.action_state as PrepActionState,
+      }))
+  );
+
+  // -------------------------------------------------------------------------
   // Skip vs Guess net-score impact (prep_item_attempts, this window).
   // -------------------------------------------------------------------------
 
@@ -728,6 +824,17 @@ export async function GET(request: Request) {
     quantitative: {
       rows: quantitativeRows,
       unclassified: quantitativeUnclassified,
+    },
+    listening: {
+      correct: listeningTotal.correct,
+      incorrect: listeningTotal.incorrect,
+      skipped: listeningTotal.skipped,
+      accuracy:
+        listeningTotal.correct + listeningTotal.incorrect === 0
+          ? null
+          : roundTo(listeningTotal.rawAccuracy, 4),
+      rows: listeningRows,
+      unclassified: listeningUnclassified,
     },
     vocabulary: {
       tier: "tier_2",

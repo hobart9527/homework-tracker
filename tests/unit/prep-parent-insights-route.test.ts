@@ -909,3 +909,111 @@ describe("GET /api/prep/parent-insights — quantitative accuracy", () => {
     expect(body.quantitative).toEqual({ rows: [], unclassified: 0 });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Listening accuracy (SCEN-LIST-20)
+// ---------------------------------------------------------------------------
+
+const QL = (n: number) => `88888888-8888-4888-8888-88888888000${n}`;
+
+const LISTENING_QUESTIONS: Row[] = [
+  { id: QL(1), lecture_id: "lecture-1", sequence: 1, question_type: "main_idea" },
+  { id: QL(2), lecture_id: "lecture-1", sequence: 2, question_type: "detail" },
+  { id: QL(3), lecture_id: "lecture-1", sequence: 3, question_type: "detail" },
+];
+
+const LISTENING_ATTEMPTS: Row[] = [
+  attempt({ domain: "listening", item_ref_id: QL(1), is_correct: true, created_at: "2026-12-01T08:00:00.000Z" }),
+  attempt({ domain: "listening", item_ref_id: QL(2), is_correct: false, created_at: "2026-12-01T08:00:01.000Z" }),
+  attempt({ domain: "listening", item_ref_id: QL(3), action_state: "skipped", created_at: "2026-12-01T08:00:02.000Z" }),
+  // The question row is gone: counted as unclassified, never guessed at.
+  attempt({ domain: "listening", item_ref_id: QL(9), is_correct: true, created_at: "2026-12-02T08:00:00.000Z" }),
+  // A non-listening attempt must not enter the listening group.
+  attempt({ domain: "verbal_synonym", item_ref_id: V(1), is_correct: true, created_at: "2026-12-02T08:00:01.000Z" }),
+];
+
+describe("GET /api/prep/parent-insights — listening accuracy", () => {
+  it("SCEN-LIST-20: reports listening accuracy and leaves the existing groups intact", async () => {
+    const { session } = makeClients(PARENT, {
+      data: {
+        prep_item_attempts: LISTENING_ATTEMPTS,
+        prep_listening_questions: LISTENING_QUESTIONS,
+        reading_quiz_attempts: [],
+        prep_vocab_cards: [],
+      },
+    });
+
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+
+    expect(body.listening).toEqual({
+      correct: 2,
+      incorrect: 1,
+      skipped: 1,
+      accuracy: 0.6667,
+      rows: [
+        {
+          key: "listening:detail",
+          questionType: "detail",
+          correct: 0,
+          incorrect: 1,
+          skipped: 1,
+          accuracy: 0,
+        },
+        {
+          key: "listening:main_idea",
+          questionType: "main_idea",
+          correct: 1,
+          incorrect: 0,
+          skipped: 0,
+          accuracy: 1,
+        },
+      ],
+      unclassified: 1,
+    });
+
+    // Existing groups keep their shape; listening attempts are not folded in.
+    expect(body.questionTypes.rows).toEqual([
+      {
+        key: "verbal_synonym:synonym",
+        domain: "verbal_synonym",
+        questionType: "synonym",
+        correct: 1,
+        incorrect: 0,
+        skipped: 0,
+        accuracy: 1,
+      },
+    ]);
+    expect(body.quantitative).toEqual({ rows: [], unclassified: 0 });
+    expect(body.vocabulary).toMatchObject({ tier: "tier_2", total: 0, mastered: 0 });
+    expect(body.wpm.status).toBe("unavailable");
+
+    // The question lookup never selects keys, explanations or the transcript.
+    const questionQueries = session.queries.filter(
+      (query: ResolvedQuery) => query.table === "prep_listening_questions"
+    );
+    expect(questionQueries.length).toBeGreaterThan(0);
+    for (const query of questionQueries) {
+      expect(query.columns).not.toContain("correct_answer");
+      expect(query.columns).not.toContain("explanation");
+      expect(query.columns).not.toContain("script");
+      expect(query.columns.trim()).toBe("id, question_type");
+    }
+  });
+
+  it("SCEN-LIST-20: a child with no listening attempts gets an empty group, not an error", async () => {
+    makeClients(PARENT);
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.listening).toEqual({
+      correct: 0,
+      incorrect: 0,
+      skipped: 0,
+      accuracy: null,
+      rows: [],
+      unclassified: 0,
+    });
+  });
+});

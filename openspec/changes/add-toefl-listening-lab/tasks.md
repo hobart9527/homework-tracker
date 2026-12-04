@@ -16,7 +16,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-listening-tts.test.ts`
   - Scenarios: SCEN-LIST-04
 
-- [ ] 3.1 T-03 Listening API, preparation, Daily Mix, parent insights
+- [x] 3.1 T-03 Listening API, preparation, Daily Mix, parent insights
   - Depends on: T-02
   - Write scope: `src/lib/prep/contracts.ts`, `src/lib/prep/daily-mix.ts`, `src/app/api/prep/listening/**`, `src/app/api/prep/sessions/complete/route.ts`, `src/app/api/prep/parent-insights/route.ts`, `tests/unit/prep-listening-route.test.ts`, `tests/unit/prep-daily-mix.test.ts`, `tests/unit/prep-parent-insights-route.test.ts`
   - Entry: `src/app/api/prep/listening/route.ts`

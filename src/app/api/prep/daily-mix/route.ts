@@ -113,6 +113,20 @@ export async function GET(request: Request) {
     quantitativeItems = data ?? [];
   }
 
+  // Listening drills are TOEFL content. An SSAT-only child never reaches the
+  // table, so no listening lecture can enter that mix (SCEN-LIST-15).
+  let listeningLectures: Array<{ id: string }> = [];
+  if (config.prepTracks.includes("toefl")) {
+    const { data, error } = await supabase
+      .from("prep_listening_lectures")
+      .select("id")
+      .eq("status", "published");
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    listeningLectures = data ?? [];
+  }
+
   // Verbal drills are SSAT content; the track filter keeps them out of a
   // TOEFL-only mix.
   const candidates: DailyMixCandidate[] = (verbalItems ?? []).map((item) => ({
@@ -163,6 +177,17 @@ export async function GET(request: Request) {
     })
   );
 
+  const listeningCandidates: DailyMixCandidate[] = listeningLectures.map(
+    (lecture) => ({
+      kind: "listening",
+      refId: lecture.id,
+      estimatedMinutes: 3,
+      track: "toefl",
+      status: "published",
+      parentId: null,
+    })
+  );
+
   const mix = assembleDailyMix({
     budgetMinutes,
     dueVocab: (dueCards ?? []).map((card) => ({ cardId: card.id })),
@@ -170,7 +195,8 @@ export async function GET(request: Request) {
     candidates: interleaveTargetedCandidates(
       candidates,
       readingCandidates,
-      quantitativeCandidates
+      quantitativeCandidates,
+      listeningCandidates
     ),
     tracks: config.prepTracks,
     householdParentId: child.parent_id,

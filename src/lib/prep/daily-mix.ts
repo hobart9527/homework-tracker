@@ -12,7 +12,8 @@ export type DailyMixKind =
   | "mistake_redrill"
   | "verbal"
   | "reading"
-  | "quantitative";
+  | "quantitative"
+  | "listening";
 
 export const VOCAB_REVIEW_MINUTES = 1;
 export const MISTAKE_REDRILL_MINUTES = 2;
@@ -28,7 +29,7 @@ export type DueMistakeRedrill = {
 };
 
 export type DailyMixCandidate = {
-  kind: "verbal" | "reading" | "quantitative";
+  kind: "verbal" | "reading" | "quantitative" | "listening";
   refId: string;
   estimatedMinutes: number;
   /** Content track; items whose track is not enabled are excluded. */

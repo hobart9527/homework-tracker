@@ -158,12 +158,13 @@ describe("daily mix route", () => {
     items?: Array<{ id: string; item_type: string; status: string; parent_id: string | null }>;
     reading?: ReadingRow[];
     quantitative?: Array<{ id: string }>;
+    listening?: Array<{ id: string }>;
   }) {
     const readingFilters: { eqCalls: Array<[string, unknown]>; inCalls: Array<[string, unknown]> } = {
       eqCalls: [],
       inCalls: [],
     };
-    const calls = { quantitative: 0 };
+    const calls = { quantitative: 0, listening: 0 };
     const client = {
       auth: {
         getSession: vi.fn().mockResolvedValue({
@@ -188,6 +189,10 @@ describe("daily mix route", () => {
         if (name === "prep_quantitative_items") {
           calls.quantitative += 1;
           return table({ data: options.quantitative ?? [], error: null }).builder;
+        }
+        if (name === "prep_listening_lectures") {
+          calls.listening += 1;
+          return table({ data: options.listening ?? [], error: null }).builder;
         }
         if (name === "reading_questions") {
           const t = table({ data: options.reading ?? [], error: null });
@@ -510,5 +515,90 @@ describe("daily mix route", () => {
       kinds.indexOf("quantitative")
     );
     expect(body.items[0]).toMatchObject({ kind: "mistake_redrill", refId: "mistake-quant" });
+  });
+
+  it("SCEN-LIST-14: a TOEFL child receives listening drills inside the budget", async () => {
+    const { client, calls } = makeClient({
+      userId: "child-1",
+      child: { ...CHILD, prep_tracks: ["toefl"] },
+      listening: [{ id: "lecture-1" }, { id: "lecture-2" }],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(calls.listening).toBe(1);
+    expect(calls.quantitative).toBe(0);
+    const listeningItems = body.items.filter(
+      (item: { kind: string }) => item.kind === "listening"
+    );
+    expect(listeningItems.length).toBeGreaterThan(0);
+    expect(listeningItems[0]).toMatchObject({
+      refId: "lecture-1",
+      estimatedMinutes: 3,
+    });
+    expect(body.totalMinutes).toBeLessThanOrEqual(
+      body.budgetMinutes + body.items[body.items.length - 1].estimatedMinutes
+    );
+  });
+
+  it("SCEN-LIST-15: an SSAT-only child never queries or receives listening drills", async () => {
+    const { client, calls } = makeClient({
+      userId: "child-1",
+      listening: [{ id: "lecture-1" }],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(calls.listening).toBe(0);
+    expect(
+      body.items.some((item: { kind: string }) => item.kind === "listening")
+    ).toBe(false);
+  });
+});
+
+describe("SCEN-LIST-14/15: listening candidate eligibility", () => {
+  const listeningCandidate: DailyMixCandidate = {
+    kind: "listening",
+    refId: "lecture-1",
+    estimatedMinutes: 3,
+    track: "toefl",
+    status: "published",
+    parentId: null,
+  };
+
+  it("keeps listening out of an SSAT-only mix", () => {
+    const mix = assembleDailyMix({
+      budgetMinutes: 30,
+      dueVocab: [],
+      dueMistakes: [],
+      candidates: [listeningCandidate],
+      tracks: ["ssat"],
+      householdParentId: "parent-1",
+    });
+    expect(mix.items).toEqual([]);
+  });
+
+  it("includes listening for a TOEFL child and keeps the budget rule", () => {
+    const mix = assembleDailyMix({
+      budgetMinutes: 30,
+      dueVocab: [],
+      dueMistakes: [],
+      candidates: [listeningCandidate],
+      tracks: ["toefl"],
+      householdParentId: "parent-1",
+    });
+    expect(mix.items).toEqual([
+      { kind: "listening", refId: "lecture-1", estimatedMinutes: 3 },
+    ]);
   });
 });
