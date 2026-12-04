@@ -407,13 +407,18 @@ describe("src/lib/supabase/types.ts mirrors the migrations", () => {
 
   /** Column name to SQL definition for the Prep columns of one table. */
   function modeledColumns(table: string, migration: string, added: string[]): Array<[column: string, definition: string]> {
-    return added.length > 0
+    const base = added.length > 0
       ? added.map((column) => [column, addedColumn(migration, column)] as const)
       : [...tableColumns(migration, table)];
+    // PREP5-1 added the graded review snapshot columns in the completion migration.
+    if (table === "prep_item_attempts") {
+      return [...base, ...["explanation_snapshot", "sequence"].map((column) => [column, addedColumn(completion, column)] as const)];
+    }
+    return base;
   }
 
   it.each(Object.keys(BRIEF_COLUMNS))("%s Row, Insert and Update list exactly the SQL columns", (table) => {
-    const columns = sorted([...tableColumns(core, table).keys()]);
+    const columns = sorted(modeledColumns(table, core, []).map(([column]) => column));
     expect(sorted(typeProperties(databaseTypes, table, "Row"))).toEqual(columns);
     expect(sorted(typeProperties(databaseTypes, table, "Insert"))).toEqual(columns);
     expect(sorted(typeProperties(databaseTypes, table, "Update"))).toEqual(columns);
