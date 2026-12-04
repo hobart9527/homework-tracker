@@ -353,6 +353,174 @@ export async function createReadingAutoCheckinServer(input: {
   }
 }
 
+/* ── Prep auto-checkin seam ── */
+
+export type PrepCheckinResult = {
+  status: "created" | "deduped" | "skipped" | "failed";
+  check_in_id?: string;
+  reason?: string;
+  homework_id: string | null;
+};
+
+/**
+ * Daily habit homework types that a completed Prep Session can auto-complete
+ * (design.md, "Reuse the existing Auto Check-in semantics"). Matching is
+ * case-insensitive on the homework type name or its type-group name.
+ */
+export const PREP_HOMEWORK_TYPE_NAMES = ["备考", "prep", "ssat", "toefl"];
+
+export function shouldAutoCompletePrep(homework: {
+  type_name?: string | null;
+  group?: { name?: string | null } | null;
+}): boolean {
+  const names = [homework.type_name, homework.group?.name]
+    .filter((name): name is string => typeof name === "string")
+    .map((name) => name.trim().toLowerCase());
+  return names.some((name) => PREP_HOMEWORK_TYPE_NAMES.includes(name));
+}
+
+/**
+ * UTC-day bounds matching the unique index
+ * uq_checkins_child_homework_day (065): the Prep seam deliberately dedups on
+ * the UTC day, not the household-local day (design.md, "UTC day is the one
+ * dedup definition").
+ */
+export function getUtcDayBounds(date: Date): { start: string; end: string } {
+  const start = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+  );
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+/**
+ * Auto Check-in for a completed Prep Session. Mirrors
+ * createReadingAutoCheckinServer with two deliberate differences: the dedup
+ * window is the UTC day (the same window the unique index enforces), and a
+ * unique-constraint violation is treated as `deduped` after re-reading rather
+ * than `failed`. A failure here never rolls back session grading; the caller
+ * records the returned status on the session row.
+ */
+export async function createPrepAutoCheckinServer(input: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any;
+  childId: string;
+  sessionId: string;
+  rawScore: number;
+  netScore: number;
+  now?: Date;
+}): Promise<PrepCheckinResult> {
+  const { supabase, childId, sessionId } = input;
+  const now = input.now ?? new Date();
+
+  try {
+    const { data: homeworks, error: homeworkError } = await supabase
+      .from("homeworks")
+      .select(
+        "id, type_name, point_value, repeat_type, is_active, type_group_id, group:homework_type_groups(name)"
+      )
+      .eq("child_id", childId);
+
+    if (homeworkError) {
+      return { status: "failed", reason: homeworkError.message, homework_id: null };
+    }
+
+    const match = (homeworks ?? []).find(
+      (hw: {
+        type_name: string | null;
+        repeat_type: string | null;
+        is_active: boolean | null;
+        group?: { name?: string | null } | null;
+      }) =>
+        hw.is_active !== false &&
+        hw.repeat_type === "daily" &&
+        shouldAutoCompletePrep(hw)
+    );
+
+    if (!match) {
+      return {
+        status: "skipped",
+        reason: "No matching daily prep homework",
+        homework_id: null,
+      };
+    }
+
+    const { start, end } = getUtcDayBounds(now);
+    const { data: existing, error: lookupError } = await supabase
+      .from("check_ins")
+      .select("id")
+      .eq("child_id", childId)
+      .eq("homework_id", match.id)
+      .gte("completed_at", start)
+      .lt("completed_at", end)
+      .limit(1);
+
+    if (lookupError) {
+      return { status: "failed", reason: lookupError.message, homework_id: match.id };
+    }
+    if (existing && existing.length > 0) {
+      return {
+        status: "deduped",
+        check_in_id: String(existing[0].id),
+        homework_id: match.id,
+      };
+    }
+
+    const note = `Prep自动打卡 — 会话: ${sessionId}, 得分: ${input.rawScore} (净分 ${input.netScore})`;
+    const { data: inserted, error: insertError } = await supabase
+      .from("check_ins")
+      .insert({
+        child_id: childId,
+        homework_id: match.id,
+        completed_at: now.toISOString(),
+        submitted_at: now.toISOString(),
+        points_earned: match.point_value ?? 0,
+        awarded_points: match.point_value ?? 0,
+        is_scored: true,
+        is_late: false,
+        proof_type: null,
+        note,
+      })
+      .select()
+      .single();
+
+    if (insertError || !inserted) {
+      const message = insertError?.message ?? "insert returned no row";
+      const isUniqueViolation =
+        message.includes("uq_checkins_child_homework_day") ||
+        (insertError as { code?: string } | null)?.code === "23505";
+      if (isUniqueViolation) {
+        // Another writer won the same UTC day between the lookup and the
+        // insert. Re-read and report the existing check-in as deduped.
+        const { data: raced } = await supabase
+          .from("check_ins")
+          .select("id")
+          .eq("child_id", childId)
+          .eq("homework_id", match.id)
+          .gte("completed_at", start)
+          .lt("completed_at", end)
+          .limit(1);
+        if (raced && raced.length > 0) {
+          return {
+            status: "deduped",
+            check_in_id: String(raced[0].id),
+            homework_id: match.id,
+          };
+        }
+      }
+      return { status: "failed", reason: message, homework_id: match.id };
+    }
+
+    return {
+      status: "created",
+      check_in_id: String(inserted.id),
+      homework_id: match.id,
+    };
+  } catch (err) {
+    return { status: "failed", reason: String(err), homework_id: null };
+  }
+}
+
 /**
  * Create a check-in record that auto-completes a reading homework after
  * the child finishes the article + quiz.

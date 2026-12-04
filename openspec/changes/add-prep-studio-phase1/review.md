@@ -19,3 +19,26 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Fixes on `3d86c82`: parent status changes rejected while root-cause edits stay allowed; the full frozen `SrsState` shape is required by a shared CHECK/RPC helper; completion requires published items and `item_type`/domain agreement, and published reading articles.
 - Verification: frozen Verify without a database `170 passed | 34 skipped` and prints `UNVERIFIABLE`; with a local PGlite socket database `34 passed | 1 skipped`; `tsc --noEmit` clean.
 - Re-review: `CODE REVIEW: PASS` on `3d86c829b613f2f910b344b633b1b46e56d207a0`; all three findings resolved, no fix-induced blocker. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; the PGlite run is supplemental evidence.
+
+## PREP-2
+
+- Independent review (anchasi `99ae3bf6-d386-4769-a779-dbb303118ed3`) on `3ca891e..25fa45d`: BLOCKED with 5 findings.
+  1. Daily mix never included Reading content.
+  2. English dictionary fallback provider was never wired.
+  3. `saveToVault=true` did not save a vocabulary card.
+  4. A correctly answered Guessing Flag was excluded from the Mistake Vault.
+  5. Lexicon lookup read inherited prototype properties.
+- Fixes on `9a16dbd`: Reading candidates from published SSAT/TOEFL articles; bounded OpenAI-compatible fallback; session-owned `prep_save_vocab_card` save with parent rejection; `flagged_guess` always eligible; own-property lexicon lookup.
+- Re-review: BLOCKED with 2 findings (Verbal-before-Reading starvation; missing provider-bound assertions).
+- Fixes on `704e890`: deterministic Verbal/Reading interleaving and provider config/timeout tests.
+- Final re-review: `CODE REVIEW: PASS` on `704e8903d21142662d96eafef9f4091a121a9d66`; 61 tests pass, `tsc --noEmit` clean, `worker-check` PASS.
+
+## PREP-3
+
+- Pre-review sync: PREP-2 was merged first, so PREP-3's branch merged integration (`e54712f`) and wired `applySuccessfulReview`/`applyFailedReview` into session completion instead of the temporary `vocabGrades` rejection; type seams were corrected to `PromiseLike` on `d5f752b`/`e8d7424`.
+- Independent review (anchasi `47d1d16f-0625-4e20-80b8-3b25df61c333`) on `d19323d..e8d7424`: BLOCKED with 3 findings.
+  1. `photo_ocr` imports skipped preview-token verification when the token was absent.
+  2. CSV parser accepted unterminated and misplaced quotes.
+  3. A `{ data: null, error: null }` import RPC result was reported as HTTP 200 `inserted:0`.
+- Fixes on `7dc259b` (token required, quote errors line-numbered, malformed result 500) and `fddf1e2` (quote opened inside an unquoted field rejected; full `MistakeImportResult` shape validated).
+- Final re-review: `CODE REVIEW: PASS` on `fddf1e21aa84a4e3422a1cbc65b9e02559ed6efb`; 87 tests pass, `tsc --noEmit` clean, `worker-check` PASS. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; no live database was exercised.
