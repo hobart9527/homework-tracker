@@ -544,18 +544,83 @@ describe("POST /api/prep/sessions/complete", () => {
     expect(body.error).toContain("check-in state could not be recorded");
   });
 
-  it("rejects vocabulary grades loudly until the SRS module is wired", async () => {
+  it("SCEN-SESS-04: vocabulary grades are accepted and only server-computed SRS state reaches the RPC", async () => {
     const db = makeDb();
+    db.prep_vocab_cards.push({
+      id: "card-1",
+      child_id: "child-1",
+      word: "abate",
+      srs_state: {
+        schemaVersion: 1, revision: 2, intervalDays: 3, ease: 2.5, reps: 2,
+        lapses: 0, dueAt: new Date().toISOString(), lastReviewedAt: null,
+      },
+    });
     const { rpc } = wireRoute(db);
 
     const response = await POST(
-      completionRequest({ ...VALID_BODY, vocabGrades: [{ cardId: "card-1", result: "known" }] })
+      completionRequest({
+        ...VALID_BODY,
+        // Client-smuggled state is ignored; grading only reads cardId/result.
+        vocabGrades: [{ cardId: "card-1", result: "known", nextState: { revision: 99 } }],
+      })
     );
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.error).toContain("vocab review");
-    expect(rpc).not.toHaveBeenCalled();
+    expect(body.vocabApplied).toBe(1);
+    const update = rpc.mock.calls[0][1].p_vocab_updates[0];
+    expect(update.expectedRevision).toBe(2);
+    // Server-computed nextState (revision + 1), never the client-supplied 99.
+    expect(update.nextState.revision).toBe(3);
+    // known → successful review: interval 3 → 8 (ease 2.5), reps 2 → 3.
+    expect(update.nextState.intervalDays).toBe(8);
+    expect(update.nextState.reps).toBe(3);
+    expect(update.nextState.lastReviewedAt).not.toBeNull();
+    expect(db.prep_vocab_cards[0].srs_state.revision).toBe(3);
+  });
+
+  it("an unknown grade triggers the failed-review transition with an in-session requeue", async () => {
+    const db = makeDb();
+    db.prep_vocab_cards.push({
+      id: "card-1",
+      child_id: "child-1",
+      word: "abate",
+      srs_state: {
+        schemaVersion: 1, revision: 2, intervalDays: 3, ease: 2.5, reps: 2,
+        lapses: 0, dueAt: new Date().toISOString(), lastReviewedAt: null,
+      },
+    });
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({ ...VALID_BODY, vocabGrades: [{ cardId: "card-1", result: "unknown" }] })
+    );
+
+    expect(response.status).toBe(200);
+    const update = rpc.mock.calls[0][1].p_vocab_updates[0];
+    // unknown → failed review: interval collapses, ease drops, lapse counted,
+    // and the card returns minutes (not days) ahead.
+    expect(update.nextState.revision).toBe(3);
+    expect(update.nextState.intervalDays).toBe(0);
+    expect(update.nextState.ease).toBe(2.3);
+    expect(update.nextState.reps).toBe(0);
+    expect(update.nextState.lapses).toBe(1);
+    const requeueMs = new Date(update.nextState.dueAt).getTime() - Date.now();
+    expect(requeueMs).toBeGreaterThan(0);
+    expect(requeueMs).toBeLessThanOrEqual(10 * 60 * 1000);
+  });
+
+  it("an empty vocabGrades array completes the session without vocab updates", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(completionRequest({ ...VALID_BODY, vocabGrades: [] }));
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.status).toBe("completed");
+    expect(body.vocabApplied).toBe(0);
+    expect(rpc.mock.calls[0][1].p_vocab_updates).toEqual([]);
   });
 
   it("rejects malformed answers with 400", async () => {

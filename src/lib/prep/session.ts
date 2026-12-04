@@ -251,8 +251,8 @@ export async function completePrepSession(input: {
 
   if (gradesResult.grades.length > 0 && !input.computeVocabNextState) {
     // Loud refusal: dropping a vocabulary review silently would lose the
-    // child's SRS progress. The route wires computeVocabNextState from
-    // src/lib/prep/srs.ts once that module lands with PREP-2.
+    // child's SRS progress. Callers (e.g. the sessions/complete route) must
+    // wire computeVocabNextState from src/lib/prep/srs.ts.
     return {
       ok: false,
       status: 409,

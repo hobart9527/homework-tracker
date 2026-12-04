@@ -1,7 +1,18 @@
 import { NextResponse } from "next/server";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
-import { completePrepSession } from "@/lib/prep/session";
+import { completePrepSession, type ComputeVocabNextState } from "@/lib/prep/session";
+import { applyFailedReview, applySuccessfulReview } from "@/lib/prep/srs";
 import { createPrepAutoCheckinServer } from "@/lib/auto-checkins";
+
+/**
+ * Server-computed SRS transitions: the client's grade ("known"/"unknown")
+ * only selects which transition applies to the current state; the state
+ * itself never crosses the client boundary.
+ */
+const computeVocabNextState: ComputeVocabNextState = (current, result, now) =>
+  result === "known"
+    ? applySuccessfulReview(current, now)
+    : applyFailedReview(current, now);
 
 /**
  * POST /api/prep/sessions/complete
@@ -73,18 +84,6 @@ export async function POST(request: Request) {
     );
   }
 
-  // Vocabulary review grades require the SRS transition owned by
-  // src/lib/prep/srs.ts (PREP-2). That module is not part of this branch, so
-  // grades are rejected loudly here instead of being silently dropped; wiring
-  // computeVocabNextState into this handler is a one-line follow-up once the
-  // module lands on the integration branch.
-  if (Array.isArray(vocabGrades) && vocabGrades.length > 0) {
-    return NextResponse.json(
-      { error: "vocab review is not available in this deployment" },
-      { status: 400 }
-    );
-  }
-
   const serviceClient = await createServiceRoleClient();
   const completion = await completePrepSession({
     rpcClient: serviceClient,
@@ -94,6 +93,7 @@ export async function POST(request: Request) {
     durationSeconds: durationSeconds ?? 0,
     answers,
     vocabGrades,
+    computeVocabNextState,
   });
 
   if (!completion.ok) {
