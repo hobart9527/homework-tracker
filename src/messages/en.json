@@ -491,7 +491,8 @@
         "vocab_review": "Vocabulary review",
         "mistake_redrill": "Mistake re-drill",
         "verbal": "Verbal drill",
-        "reading": "Reading drill"
+        "reading": "Reading drill",
+        "quantitative": "Quantitative drill"
       },
       "backHome": "Back",
       "unsupportedKind": "Nothing in this mix can start yet: {kinds} isn't supported here. Try another item.",
@@ -526,6 +527,31 @@
       "checkinLabel": "Homework check-in",
       "backHome": "Back",
       "bridgeRecording": "Recording the bridge relationship…"
+    },
+    "quantitative": {
+      "title": "SSAT Quantitative",
+      "subtitle": "One timed item at a time, with no calculator.",
+      "start": "Start quantitative drill",
+      "timeLeft": "Time left: {seconds}s",
+      "timeSpent": "Time spent: {seconds}s",
+      "skip": "Skip (0 pts)",
+      "flagGuess": "Flag as guess",
+      "flagged": "Flagged as guess (−0.25 if wrong)",
+      "submit": "Submit answer",
+      "accuracy": "Accuracy: {percent}%",
+      "netScore": "Net score: {net} ({correct} correct, {incorrect} incorrect, {skipped} skipped)",
+      "explanation": "Explanation",
+      "loadError": "Could not load quantitative items. Please try again.",
+      "empty": "No quantitative items are available right now.",
+      "sessionError": "Could not submit the drill. Please try again.",
+      "backHome": "Back",
+      "domain": {
+        "arithmetic": "Arithmetic",
+        "algebra": "Algebra",
+        "geometry": "Geometry",
+        "data_probability": "Data & probability",
+        "word_problem": "Word problem"
+      }
     },
     "vault": {
       "title": "Mistake Vault",

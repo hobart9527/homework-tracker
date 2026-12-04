@@ -42,7 +42,7 @@ export function verbalOptionText(option: VerbalOption): string {
 }
 
 export type DailyMixItem = {
-  kind: "vocab_review" | "mistake_redrill" | "verbal" | "reading";
+  kind: "vocab_review" | "mistake_redrill" | "verbal" | "reading" | "quantitative";
   refId: string;
   estimatedMinutes: number;
 };

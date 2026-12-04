@@ -16,7 +16,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   Verify with: `npx vitest run tests/unit/prep-quantitative-route.test.ts tests/unit/prep-daily-mix.test.ts tests/unit/prep-session-checkin.test.ts tests/unit/prep-parent-insights-route.test.ts`
   Scenarios: SCEN-QS-08, SCEN-QS-09, SCEN-QS-10, SCEN-QS-14, SCEN-QS-15, SCEN-QS-16, SCEN-QS-20, SCEN-QS-21
 
-- [ ] 3.1 T-03 Child drill UI and entry
+- [x] 3.1 T-03 Child drill UI and entry
   Depends on: T-02
   Write scope: `src/app/[locale]/(prep)/prep/quantitative/**`, `src/app/[locale]/(prep)/prep/page.tsx`, `src/components/prep/**`, `src/messages/zh.json`, `src/messages/en.json`, `tests/unit/prep-quantitative-ui.test.ts`
   Entry: `src/app/[locale]/(prep)/prep/quantitative/page.tsx`

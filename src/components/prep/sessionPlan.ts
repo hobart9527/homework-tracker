@@ -20,6 +20,7 @@ const MIX_KINDS: readonly DailyMixKind[] = [
   "mistake_redrill",
   "verbal",
   "reading",
+  "quantitative",
 ];
 
 export type PrepSessionPlan = {
