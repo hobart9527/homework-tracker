@@ -81,6 +81,8 @@ gated("Prep RLS database probes", () => {
   const QUESTION_1 = id("0000000000d2");
   const QUESTION_2 = id("0000000000d3");
   const QUESTION_3 = id("0000000000d4");
+  const DRAFT_ARTICLE = id("0000000000d5");
+  const DRAFT_QUESTION = id("0000000000d6");
   const QUESTION_KEYS: Record<string, string> = { [QUESTION_1]: "B", [QUESTION_2]: "A", [QUESTION_3]: "C" };
 
   const ITEM_GLOBAL_SYNONYM = id("0000000000e1");
@@ -89,6 +91,7 @@ gated("Prep RLS database probes", () => {
   const ITEM_HOME_A = id("0000000000e4");
   const ITEM_HOME_B = id("0000000000e5");
   const ITEM_PARENT_A_NEW = id("0000000000e6");
+  const ITEM_GLOBAL_ARCHIVED = id("0000000000e7");
 
   const MISTAKE_A1 = id("0000000000f1");
   const MISTAKE_B1 = id("0000000000f2");
@@ -397,6 +400,16 @@ gated("Prep RLS database probes", () => {
           [question, ARTICLE, `Probe question ${index + 1}?`, QUESTION_KEYS[question], index]
         );
       }
+      await sql(
+        "INSERT INTO public.reading_articles (id, topic_key, title, content, category, grade_level, status) " +
+          "VALUES ($1::uuid, 'prep-rls-draft', 'Prep RLS draft', 'A draft passage.', 'fiction', 7, 'draft')",
+        [DRAFT_ARTICLE]
+      );
+      await sql(
+        "INSERT INTO public.reading_questions (id, article_id, question_text, question_type, options, correct_answer, order_index) " +
+          "VALUES ($1::uuid, $2::uuid, 'Draft question?', 'detail', '[\"A\", \"B\", \"C\"]'::jsonb, 'A', 0)",
+        [DRAFT_QUESTION, DRAFT_ARTICLE]
+      );
 
       const verbalItems = [
         [ITEM_GLOBAL_SYNONYM, null, "published", "synonym", "brave"],
@@ -404,6 +417,7 @@ gated("Prep RLS database probes", () => {
         [ITEM_GLOBAL_DRAFT, null, "draft", "synonym", "cautious"],
         [ITEM_HOME_A, PARENT_A, "published", "analogy", "hand : glove"],
         [ITEM_HOME_B, PARENT_B, "published", "analogy", "paw : claw"],
+        [ITEM_GLOBAL_ARCHIVED, null, "archived", "synonym", "timid"],
       ] as const;
       for (const [item, parent, status, type, key] of verbalItems) {
         await sql(
@@ -431,9 +445,9 @@ gated("Prep RLS database probes", () => {
         await sql("DELETE FROM public.parents WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
         await sql("DELETE FROM public.prep_verbal_items WHERE parent_id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
         await sql("DELETE FROM public.prep_verbal_items WHERE id = ANY($1::uuid[])", [
-          [ITEM_GLOBAL_SYNONYM, ITEM_GLOBAL_ANALOGY, ITEM_GLOBAL_DRAFT],
+          [ITEM_GLOBAL_SYNONYM, ITEM_GLOBAL_ANALOGY, ITEM_GLOBAL_DRAFT, ITEM_GLOBAL_ARCHIVED],
         ]);
-        await sql("DELETE FROM public.reading_articles WHERE id = $1::uuid", [ARTICLE]);
+        await sql("DELETE FROM public.reading_articles WHERE id = ANY($1::uuid[])", [[ARTICLE, DRAFT_ARTICLE]]);
         await sql("DELETE FROM auth.users WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
       });
     } catch (error) {
@@ -746,20 +760,36 @@ gated("Prep RLS database probes", () => {
     expect(targeted.rows).toEqual([]);
   });
 
-  it("SCEN-VAULT-17: a household parent manages their child's entry and the child sees the change", async () => {
+  it("SCEN-VAULT-17: a household parent reclassifies the root cause and the child sees the change", async () => {
     const reclassified = await withPrincipal("parentA", (_sql, probe) =>
       probe("SELECT public.prep_reclassify_mistake($1::uuid, $2::text, $3::text) AS mistake", [MISTAKE_A1, "unknown_vocab", null])
     );
     expect(reclassified.error).toBeNull();
     expect(reclassified.rows[0].mistake).toMatchObject({ id: MISTAKE_A1, root_cause: "unknown_vocab", status: "active", review_streak: 0 });
 
-    const seenByChild = await withPrincipal("childA1", (sql) => sql("SELECT root_cause FROM public.prep_mistakes WHERE id = $1::uuid", [MISTAKE_A1]));
-    expect(seenByChild.rows).toEqual([{ root_cause: "unknown_vocab" }]);
+    const seenByChild = await withPrincipal("childA1", (sql) => sql("SELECT root_cause, status FROM public.prep_mistakes WHERE id = $1::uuid", [MISTAKE_A1]));
+    expect(seenByChild.rows).toEqual([{ root_cause: "unknown_vocab", status: "active" }]);
 
     const byChild = await withPrincipal("childA1", (_sql, probe) =>
       probe("SELECT public.prep_reclassify_mistake($1::uuid, $2::text, $3::text) AS mistake", [MISTAKE_A1, null, "mastered"])
     );
     expect(byChild.rows[0].mistake).toMatchObject({ root_cause: "unknown_vocab", status: "mastered" });
+  });
+
+  it("SCEN-VAULT-19: a parent cannot mark a child's mistake mastered and review state is unchanged", async () => {
+    const before = await asAdmin((sql) =>
+      sql("SELECT status, next_review_at, review_streak FROM public.prep_mistakes WHERE id = $1::uuid", [MISTAKE_A1])
+    );
+    const parentStatus = await withPrincipal("parentA", (_sql, probe) =>
+      probe("SELECT public.prep_reclassify_mistake($1::uuid, $2::text, $3::text) AS mistake", [MISTAKE_A1, null, "active"])
+    );
+    expect(parentStatus.error?.code).toBe("42501");
+    expect(parentStatus.error?.message).toContain("PREP_FORBIDDEN");
+
+    const after = await asAdmin((sql) =>
+      sql("SELECT status, next_review_at, review_streak FROM public.prep_mistakes WHERE id = $1::uuid", [MISTAKE_A1])
+    );
+    expect(after.rows).toEqual(before.rows);
   });
 
   it("a parent outside the household cannot manage the entry, and invalid values are rejected", async () => {
@@ -779,7 +809,7 @@ gated("Prep RLS database probes", () => {
     expect(stored.rows).toEqual([{ root_cause: "unknown_vocab", status: "mastered" }]);
   });
 
-  it("a parent cannot change review state directly, in the table or through reclassification", async () => {
+  it("a parent cannot change review scheduling fields directly in the table", async () => {
     const direct = await withPrincipal("parentA", (_sql, probe) =>
       probe("UPDATE public.prep_mistakes SET review_streak = 9, next_review_at = now() + interval '30 days' WHERE id = $1::uuid", [MISTAKE_A1])
     );
@@ -968,6 +998,53 @@ gated("Prep RLS database probes", () => {
     expect(stored.srs).toEqual({ ...nextState, revision: 4 });
   });
 
+  it("SCEN-SESS-20: a malformed SRS state is rejected and rolls back the completion", async () => {
+    const saved = await saveCard("childA1", CHILD_A1, "shape", { definitionEn: "form" });
+    const cardId = saved.rows[0].card.id as string;
+    const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+    const answers = [answer(ITEM_GLOBAL_SYNONYM, "verbal_synonym", "brave")];
+
+    const empty = await complete(sessionId, CHILD_A1, answers, [{ cardId, expectedRevision: 0, nextState: {} }]);
+    expect(empty.error?.code).toBe("22023");
+    expect(empty.error?.message).toContain("nextState");
+
+    const missingDueAt = await complete(sessionId, CHILD_A1, answers, [
+      { cardId, expectedRevision: 0, nextState: { schemaVersion: 1, revision: 0, intervalDays: 1, ease: 2.5, reps: 0, lapses: 0, lastReviewedAt: null } },
+    ]);
+    expect(missingDueAt.error?.code).toBe("22023");
+    expect(missingDueAt.error?.message).toContain("dueAt");
+
+    const stored = await asAdmin(async (sql) => {
+      const session = await sql("SELECT completed_at FROM public.prep_sessions WHERE id = $1::uuid", [sessionId]);
+      const attempts = await sql("SELECT count(*)::int AS count FROM public.prep_item_attempts WHERE session_id = $1::uuid", [sessionId]);
+      const srs = await sql("SELECT srs_state FROM public.prep_vocab_cards WHERE id = $1::uuid", [cardId]);
+      return { session: session.rows[0], attempts: attempts.rows[0], srs: srs.rows[0].srs_state };
+    });
+    expect(stored.session.completed_at).toBeNull();
+    expect(stored.attempts).toEqual({ count: 0 });
+    expect(stored.srs).toMatchObject({ revision: 0, dueAt: expect.any(String) });
+  });
+
+  it("SCEN-SESS-21: completion rejects unpublished, archived, or mismatched items without writing an attempt", async () => {
+    const cases = [
+      [ITEM_GLOBAL_DRAFT, "verbal_synonym", "cautious"],
+      [ITEM_GLOBAL_ARCHIVED, "verbal_synonym", "timid"],
+      [ITEM_GLOBAL_SYNONYM, "verbal_analogy", "brave"],
+      [DRAFT_QUESTION, "reading", "A"],
+    ] as const;
+    for (const [item, domain, selected] of cases) {
+      const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+      const rejected = await complete(sessionId, CHILD_A1, [answer(item, domain, selected)]);
+      expect(rejected.error?.message, `${domain}:${item}`).toContain("PREP_ITEM_NOT_FOUND");
+      const stored = await asAdmin(async (sql) => {
+        const session = await sql("SELECT completed_at FROM public.prep_sessions WHERE id = $1::uuid", [sessionId]);
+        const attempts = await sql("SELECT count(*)::int AS count FROM public.prep_item_attempts WHERE session_id = $1::uuid", [sessionId]);
+        return { completed_at: session.rows[0].completed_at, attempts: attempts.rows[0].count };
+      });
+      expect(stored, `${domain}:${item}`).toEqual({ completed_at: null, attempts: 0 });
+    }
+  });
+
   it("a replayed completion is idempotent: same summary, no second attempt, mistake or SRS change", async () => {
     const cardId = await cardIdFor(CHILD_A1, "persist");
     const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
@@ -1116,7 +1193,7 @@ gated("Prep RLS database probes", () => {
       expect(filtered.rowCount, statement).toBe(0);
     }
     const stems = await asAdmin(async (sql) => (await sql("SELECT stem FROM public.prep_verbal_items ORDER BY stem")).rows);
-    expect(stems).toEqual([{ stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }]);
+    expect(stems).toEqual([{ stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }]);
   });
 
   it("a parent manages only the private items they own and cannot touch global or foreign items", async () => {
@@ -1168,7 +1245,7 @@ gated("Prep RLS database probes", () => {
       const items = await sql("SELECT count(*)::int AS count FROM public.prep_verbal_items WHERE status = 'draft'");
       return { cards: cards.rows[0], mistakes: mistakes.rows[0], items: items.rows[0] };
     });
-    expect(all.cards).toEqual({ count: 4 });
+    expect(all.cards).toEqual({ count: 5 });
     expect(all.mistakes).toEqual({ count: 8 });
     expect(all.items).toEqual({ count: 1 });
   });

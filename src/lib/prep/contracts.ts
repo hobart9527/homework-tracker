@@ -80,9 +80,12 @@ export type MistakeRootCause =
 
 /**
  * `prep_reclassify_mistake(p_mistake_id, p_root_cause, p_status)` returns the
- * updated `prep_mistakes` row. The caller must be the owning child or a parent
- * of that household. Pass `null` for a field to keep its stored value. Review
- * scheduling (`next_review_at`, `review_streak`) is not writable here.
+ * updated `prep_mistakes` row. The owning child may set either field; a parent
+ * in that household may set the root cause only. A parent passing a non-null
+ * status is rejected with `PREP_FORBIDDEN`, because mastery status and queue
+ * eligibility are review state. Pass `null` for a field to keep its stored
+ * value. Review scheduling (`next_review_at`, `review_streak`) is never
+ * writable here.
  */
 export type MistakeStatus = "active" | "mastered";
 

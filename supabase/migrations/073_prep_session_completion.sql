@@ -81,6 +81,7 @@ DECLARE
   v_attempt integer;
   v_card_id uuid;
   v_expected numeric;
+  v_shape_problem text;
   v_attempts integer := 0;
   v_correct integer := 0;
   v_skipped integer := 0;
@@ -152,16 +153,25 @@ BEGIN
         RAISE EXCEPTION 'PREP_INPUT_INVALID: itemRefId must be a UUID' USING ERRCODE = '22023';
       END IF;
 
-      -- A private verbal item must belong to the child's own household.
+      -- Only published curriculum is gradable. Reading questions inherit
+      -- publication from their article; verbal items must also match the
+      -- answer domain, so a synonym cannot be scored as an analogy.
       v_key := NULL;
       IF v_domain = 'reading' THEN
         SELECT q.correct_answer INTO v_key
           FROM public.reading_questions q
-         WHERE q.id = v_item_id;
+          JOIN public.reading_articles a ON a.id = q.article_id
+         WHERE q.id = v_item_id
+           AND a.status = 'published';
       ELSE
         SELECT i.correct_answer INTO v_key
           FROM public.prep_verbal_items i
          WHERE i.id = v_item_id
+           AND i.status = 'published'
+           AND i.item_type = CASE
+             WHEN v_domain = 'verbal_synonym' THEN 'synonym'
+             ELSE 'analogy'
+           END
            AND (
              i.parent_id IS NULL
              OR i.parent_id IN (
@@ -239,6 +249,17 @@ BEGIN
         RAISE EXCEPTION 'PREP_INPUT_INVALID: cardId must be a UUID' USING ERRCODE = '22023';
       END IF;
       v_expected := (v_update ->> 'expectedRevision')::numeric;
+      IF v_expected < 0 OR v_expected <> floor(v_expected) THEN
+        RAISE EXCEPTION 'PREP_INPUT_INVALID: expectedRevision must be a non-negative integer'
+          USING ERRCODE = '22023';
+      END IF;
+      -- The table CHECK is the backstop; this raises a precise error before
+      -- the update and keeps the whole completion transactional.
+      v_shape_problem := public.prep_srs_state_problem(v_update -> 'nextState');
+      IF v_shape_problem IS NOT NULL THEN
+        RAISE EXCEPTION 'PREP_INPUT_INVALID: nextState.% is missing or has the wrong type', v_shape_problem
+          USING ERRCODE = '22023';
+      END IF;
 
       BEGIN
         -- The revision stored is always expectedRevision + 1, whatever

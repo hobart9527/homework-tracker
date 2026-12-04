@@ -20,7 +20,7 @@
 --     to the four Prep columns.
 --
 -- Error protocol (SQLSTATE / message prefix), shared with 073:
---   42501 PREP_FORBIDDEN             caller is not allowed to act on that row
+--   42501 PREP_FORBIDDEN             caller is not allowed to act on that row or field
 --   42501 PREP_CONFIG_FORBIDDEN      child wrote their own Prep columns
 --   22023 PREP_INPUT_INVALID         malformed argument
 --
@@ -147,17 +147,52 @@ DO $$ BEGIN
     CHECK (vocab_tier IN ('tier_1', 'tier_2', 'tier_3'));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- Revision field shape from SrsState: the optimistic-concurrency key that
--- complete_prep_session compares must always be present and numeric.
-DO $$ BEGIN
-  ALTER TABLE public.prep_vocab_cards
-    ADD CONSTRAINT prep_vocab_cards_srs_state_check
-    CHECK (
-      jsonb_typeof(srs_state) = 'object'
-      AND srs_state -> 'schemaVersion' = '1'::jsonb
-      AND jsonb_typeof(srs_state -> 'revision') = 'number'
-    );
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- The one owner of the SrsState shape from src/lib/prep/contracts.ts. Returns
+-- NULL for a complete state, otherwise the first key that is missing or has
+-- the wrong JSON type. The table CHECK and complete_prep_session both call
+-- this, so they can never disagree. Every comparison is fail-closed: a missing
+-- key yields NULL, and NULL never IS DISTINCT FROM the expected type.
+CREATE OR REPLACE FUNCTION public.prep_srs_state_problem(p_state jsonb)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_key text;
+BEGIN
+  IF jsonb_typeof(p_state) IS DISTINCT FROM 'object' THEN
+    RETURN 'object';
+  END IF;
+  IF (p_state -> 'schemaVersion') IS DISTINCT FROM '1'::jsonb THEN
+    RETURN 'schemaVersion';
+  END IF;
+  FOREACH v_key IN ARRAY ARRAY['revision', 'intervalDays', 'ease', 'reps', 'lapses'] LOOP
+    IF jsonb_typeof(p_state -> v_key) IS DISTINCT FROM 'number' THEN
+      RETURN v_key;
+    END IF;
+  END LOOP;
+  IF jsonb_typeof(p_state -> 'dueAt') IS DISTINCT FROM 'string' THEN
+    RETURN 'dueAt';
+  END IF;
+  IF (p_state -> 'lastReviewedAt') IS DISTINCT FROM 'null'::jsonb
+     AND jsonb_typeof(p_state -> 'lastReviewedAt') IS DISTINCT FROM 'string' THEN
+    RETURN 'lastReviewedAt';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+-- Left executable by default: the table CHECK calls it under whichever role
+-- writes the row, and it takes nothing but the value it checks.
+
+-- Dropped first so that re-applying upgrades databases created by the weaker
+-- revision of this CHECK.
+ALTER TABLE public.prep_vocab_cards
+  DROP CONSTRAINT IF EXISTS prep_vocab_cards_srs_state_check;
+
+ALTER TABLE public.prep_vocab_cards
+  ADD CONSTRAINT prep_vocab_cards_srs_state_check
+  CHECK (public.prep_srs_state_problem(srs_state) IS NULL);
 
 CREATE INDEX IF NOT EXISTS idx_prep_vocab_cards_child_due
   ON public.prep_vocab_cards (child_id, ((srs_state ->> 'dueAt')));
@@ -742,9 +777,10 @@ $$;
 REVOKE ALL ON FUNCTION public.prep_start_session(uuid, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.prep_start_session(uuid, text, text) TO authenticated;
 
--- A child or household parent sets the root cause and status of one entry.
--- Review scheduling fields (next_review_at, review_streak) are never writable
--- here, so a parent cannot move a review due date or forge a review streak.
+-- A child sets the root cause and status of their own entry. A household
+-- parent may set the root cause only; mastery status and queue eligibility are
+-- review state, so a parent status change is rejected. Review scheduling fields
+-- (next_review_at, review_streak) are never writable here either.
 -- Pass NULL to keep the current value of either field.
 CREATE OR REPLACE FUNCTION public.prep_reclassify_mistake(
   p_mistake_id uuid,
@@ -773,6 +809,16 @@ BEGIN
   IF p_status IS NOT NULL AND p_status NOT IN ('active', 'mastered') THEN
     RAISE EXCEPTION 'PREP_INPUT_INVALID: p_status must be active or mastered'
       USING ERRCODE = '22023';
+  END IF;
+  -- Review state belongs to the child. A parent may correct the root cause,
+  -- but mastery status and queue eligibility are not parent-editable.
+  IF p_status IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM public.prep_mistakes m
+        WHERE m.id = p_mistake_id AND m.child_id = auth.uid()
+     ) THEN
+    RAISE EXCEPTION 'PREP_FORBIDDEN: only the owning child can change review status'
+      USING ERRCODE = '42501';
   END IF;
 
   UPDATE public.prep_mistakes AS m

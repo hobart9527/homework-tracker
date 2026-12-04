@@ -358,11 +358,12 @@ describe("Checked RPCs authorize inside the routine", () => {
     }
   });
 
-  it("lets the owning child or a household parent reclassify a mistake", () => {
+  it("lets a parent reclassify the root cause but rejects a parent status change", () => {
     const { body } = parseRoutine(core, "prep_reclassify_mistake");
     expect(body).toContain("m.child_id = auth.uid()");
     expect(body).toContain("c.parent_id IN (SELECT id FROM public.parents WHERE auth.uid() = id)");
-    expect(body).toContain("PREP_FORBIDDEN");
+    expect(body).toContain("only the owning child can change review status");
+    expect(body.indexOf("only the owning child can change review status")).toBeLessThan(body.indexOf("UPDATE public.prep_mistakes"));
     // Only the two classification fields are writable; review scheduling is not.
     const setClause = body.slice(body.indexOf("SET root_cause"), body.indexOf("WHERE m.id"));
     expect(setClause).not.toMatch(/next_review_at|review_streak|item_ref_id|custom_snapshot/);
@@ -404,6 +405,20 @@ describe("Complete_prep_session is the server-authoritative grader", () => {
     expect(body).toContain("v_selected = v_key");
     for (const field of ["isCorrect", "is_correct", "isCorrect".toLowerCase()]) expect(body, field).not.toContain(`'${field}'`);
     expect(body).toContain("ON CONFLICT (session_id, domain, item_ref_id) DO NOTHING");
+  });
+
+  it("only grades published, domain-matched items", () => {
+    expect(body).toContain("JOIN public.reading_articles a ON a.id = q.article_id");
+    expect(body).toContain("a.status = 'published'");
+    expect(body).toContain("i.status = 'published'");
+    expect(body).toContain("WHEN v_domain = 'verbal_synonym' THEN 'synonym'");
+    expect(body).toContain("ELSE 'analogy'");
+  });
+
+  it("requires the full frozen SRS shape before updating a card", () => {
+    expect(body).toContain("public.prep_srs_state_problem(v_update -> 'nextState')");
+    expect(body).toContain("nextState.% is missing or has the wrong type");
+    expect(body).toContain("expectedRevision must be a non-negative integer");
   });
 
   it("applies an SRS transition only at the expected revision and raises on a stale one", () => {

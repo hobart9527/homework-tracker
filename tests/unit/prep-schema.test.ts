@@ -275,11 +275,14 @@ describe("SRS state mirrors the SrsState contract", () => {
     expect(srsState).toMatch(/'dueAt', to_char\(now\(\) AT TIME ZONE 'UTC'/);
   });
 
-  it("requires every stored state to carry the revision key as a number", () => {
+  it("requires every stored state to carry the full frozen shape", () => {
     expect(checkConstraints(core).get("prep_vocab_cards_srs_state_check")).toBe(
-      "CHECK (jsonb_typeof(srs_state) = 'object' AND srs_state -> 'schemaVersion' = '1'::jsonb " +
-        "AND jsonb_typeof(srs_state -> 'revision') = 'number')"
+      "CHECK (public.prep_srs_state_problem(srs_state) IS NULL)"
     );
+    expect(core).toContain("RETURN 'schemaVersion'");
+    expect(core).toContain("ARRAY['revision', 'intervalDays', 'ease', 'reps', 'lapses']");
+    expect(core).toContain("RETURN 'dueAt'");
+    expect(core).toContain("RETURN 'lastReviewedAt'");
   });
 
 });
