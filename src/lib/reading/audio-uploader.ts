@@ -50,6 +50,13 @@ export interface UploadToeflWritingAudioInput {
   durationSecondsEstimate: number;
 }
 
+export interface UploadToeflSpeakingAudioInput {
+  promptId: string;
+  audioBytes: Uint8Array;
+  voice: string;
+  durationSecondsEstimate: number;
+}
+
 /**
  * Uploads an integrated TOEFL writing lecture MP3 to the same `reading-audios`
  * bucket at `audio/toefl-writing/<promptId>.mp3`. Idempotent: a repeat
@@ -61,6 +68,19 @@ export async function uploadToeflWritingAudio(
   input: UploadToeflWritingAudioInput,
 ): Promise<UploadAudioResult> {
   return uploadMp3(supabase, `audio/toefl-writing/${input.promptId}.mp3`, input);
+}
+
+/**
+ * Uploads an integrated TOEFL listening lecture MP3 to the same
+ * `reading-audios` bucket at `audio/toefl-speaking/<promptId>.mp3`.
+ * Idempotent: a repeat overwrites the same object. The caller persists
+ * publicUrl/audio_path into prep_toefl_speaking_prompts.
+ */
+export async function uploadToeflSpeakingAudio(
+  supabase: SupabaseClient,
+  input: UploadToeflSpeakingAudioInput,
+): Promise<UploadAudioResult> {
+  return uploadMp3(supabase, `audio/toefl-speaking/${input.promptId}.mp3`, input);
 }
 
 /**
