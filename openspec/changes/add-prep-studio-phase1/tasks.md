@@ -73,7 +73,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 6. t5-parent-insights-and-e2e (Parent Diagnostics & Verification)
 
-- [ ] PREP-6: t5-parent-insights-and-e2e — parent Prep settings, insights API/UI, import drawer, iPad/reduced-motion E2E
+- [x] PREP-6: t5-parent-insights-and-e2e — parent Prep settings, insights API/UI, import drawer, iPad/reduced-motion E2E
+  - Done: source=363095e review=worker
   - Depends on: PREP-2, PREP-3, PREP-4, PREP-5
   - Write scope: src/app/[locale]/(parent)/, src/components/parent/, src/app/api/prep/parent-insights/route.ts, playwright.config.js, e2e/prep-phase1.spec.ts, tests/unit/prep-parent-insights.test.tsx, tests/unit/prep-parent-insights-route.test.ts, tests/unit/prep-parent-settings.test.tsx
   - Reads: src/messages/zh.json, src/messages/en.json, src/components/ui/Modal.tsx, src/components/parent/SettingsShell.tsx
