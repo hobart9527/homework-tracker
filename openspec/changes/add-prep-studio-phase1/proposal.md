@@ -47,4 +47,4 @@ None. The repository has no archived `openspec/specs/` capabilities yet; existin
 
 ## OPEN-DECISION
 
-- **D-1 (entropy override)**: the package contains 6 capabilities and 44 source scopes, above the single-package entropy advisory. The user explicitly requested one Tier 3 change on 2026-12-03, so it is not split further. The brief's `t2` is split into `PREP-2` (`t2a`) and `PREP-3` (`t2b`) only to reach `maxWidth = 3`, because the combined packet carries 48 scenarios and two independent persistence seams.
+- **D-1 (entropy override)**: the package contains 6 capabilities and 46 source scopes, above the single-package entropy advisory. The user explicitly requested one Tier 3 change on 2026-12-03, so it is not split further. The brief's `t2` is split into `PREP-2` (`t2a`) and `PREP-3` (`t2b`) only to reach `maxWidth = 3`, because the combined packet carries 48 scenarios and two independent persistence seams.
