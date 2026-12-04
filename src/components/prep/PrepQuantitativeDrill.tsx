@@ -16,6 +16,7 @@ import {
 } from "./prepClient";
 import type { PrepCheckinStatus } from "./PrepCheckinBanner";
 import PrepCheckinBanner from "./PrepCheckinBanner";
+import { buildQuantitativeQueue, readPlan } from "./sessionPlan";
 import { usePacingTimer } from "./usePacingTimer";
 
 type QuantitativeItem = {
@@ -91,22 +92,35 @@ export default function PrepQuantitativeDrill() {
         }
         setChildId(child.id);
 
-        const response = await fetch("/api/prep/quantitative", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ childId: child.id, count: REQUESTED_ITEMS }),
-        });
-        if (!response.ok) {
-          if (!cancelled) {
-            setErrorMessage(t("prep.quantitative.loadError"));
-            setPhase("error");
-          }
-          return;
+        const loadItems = async (payload: Record<string, unknown>) => {
+          const response = await fetch("/api/prep/quantitative", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (!response.ok) throw new Error("quantitative request failed");
+          const data = (await response.json()) as { items?: QuantitativeItem[] };
+          return (data.items ?? []).filter(
+            (entry) => Array.isArray(entry.options) && entry.options.length > 0
+          );
+        };
+
+        // The launcher's plan wins: scheduled quantitative items and due
+        // mistakes run in plan order. Only a plan with no resolvable refs
+        // falls back to a fresh generated listing.
+        const scheduled = buildQuantitativeQueue(readPlan());
+        const hasScheduled =
+          scheduled.itemIds.length > 0 || scheduled.mistakeIds.length > 0;
+        let queue = hasScheduled
+          ? await loadItems({
+              childId: child.id,
+              itemIds: scheduled.itemIds,
+              mistakeIds: scheduled.mistakeIds,
+            })
+          : [];
+        if (queue.length === 0) {
+          queue = await loadItems({ childId: child.id, count: REQUESTED_ITEMS });
         }
-        const data = (await response.json()) as { items: QuantitativeItem[] };
-        const queue = (data.items ?? []).filter(
-          (entry) => Array.isArray(entry.options) && entry.options.length > 0
-        );
         if (cancelled) return;
         setItems(queue);
         setPhase("drill");

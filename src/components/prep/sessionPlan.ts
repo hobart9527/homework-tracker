@@ -111,6 +111,33 @@ export function buildDrillQueue(
   return queue;
 }
 
+export type QuantitativeQueue = {
+  itemIds: string[];
+  mistakeIds: string[];
+};
+
+/**
+ * The quantitative drill's scheduled refs. `quantitative` entries are stored
+ * item ids; `mistake_redrill` entries are mistake ids the server resolves to
+ * their quantitative `item_ref_id`. Due mistakes keep their plan position in
+ * `mistakeIds`, targeted drills keep theirs in `itemIds`, and each list is
+ * deduplicated because one session stores one attempt per item.
+ */
+export function buildQuantitativeQueue(
+  plan: PrepSessionPlan | null
+): QuantitativeQueue {
+  if (!plan) return { itemIds: [], mistakeIds: [] };
+  const queue: QuantitativeQueue = { itemIds: [], mistakeIds: [] };
+  for (const entry of fitToBudget(plan.items, plan.budgetMinutes)) {
+    if (entry.kind === "quantitative") {
+      if (!queue.itemIds.includes(entry.refId)) queue.itemIds.push(entry.refId);
+    } else if (entry.kind === "mistake_redrill") {
+      if (!queue.mistakeIds.includes(entry.refId)) queue.mistakeIds.push(entry.refId);
+    }
+  }
+  return queue;
+}
+
 function isQueueItem(value: unknown): value is DailyMixItem {
   if (!value || typeof value !== "object") return false;
   const item = value as Record<string, unknown>;

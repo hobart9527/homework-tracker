@@ -8,8 +8,9 @@
 --
 -- Security model
 --   * prep_quantitative_items is curriculum. Authenticated callers read only
---     published rows, and only the safe columns: correct_answer and explanation
---     are service-role-only, exactly like prep_verbal_items.
+--     published rows, and only the safe columns. correct_answer, explanation and
+--     trap_types are service-role-only: trap_types is aligned with options and a
+--     null entry marks the correct option, so it is answer metadata too.
 --   * No client role receives INSERT / UPDATE / DELETE. The trusted quantitative
 --     route inserts through the service role, so a generated key is always
 --     code-computed and never client-supplied.
@@ -121,7 +122,7 @@ ALTER TABLE public.prep_mistakes
 -- ============================================================================
 
 REVOKE ALL ON TABLE public.prep_quantitative_items FROM PUBLIC, anon, authenticated;
-GRANT SELECT (id, template_id, domain, difficulty, stem, options, trap_types, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;
+GRANT SELECT (id, template_id, domain, difficulty, stem, options, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;
 
 -- ============================================================================
 -- 4) Row-level security

@@ -1263,7 +1263,7 @@ gated("Prep RLS database probes", () => {
 
   it("SCEN-QS-05: quantitative answer keys and explanations stay unreadable to every client", async () => {
     for (const reader of ["childA1", "parentA"] as const) {
-      for (const columns of ["correct_answer", "explanation", "id, correct_answer", "*"]) {
+      for (const columns of ["correct_answer", "explanation", "trap_types", "id, correct_answer", "*"]) {
         const denied = await withPrincipal(reader, (_sql, probe) =>
           probe(`SELECT ${columns} FROM public.prep_quantitative_items`)
         );
@@ -1279,7 +1279,7 @@ gated("Prep RLS database probes", () => {
     }
     const safe = await withPrincipal("childA1", (sql) =>
       sql(
-        "SELECT id, template_id, domain, difficulty, stem, options, trap_types, status, created_at " +
+        "SELECT id, template_id, domain, difficulty, stem, options, status, created_at " +
           "FROM public.prep_quantitative_items"
       )
     );

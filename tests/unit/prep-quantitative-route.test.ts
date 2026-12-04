@@ -30,11 +30,25 @@ const uniqueKey = (row: Row) =>
   `${row.template_id}|${row.seed}|${row.domain}|${row.difficulty}`;
 
 function makeStore() {
-  const rows: Row[] = [];
+  const tables: Record<string, Row[]> = {
+    prep_quantitative_items: [],
+    prep_mistakes: [],
+  };
+
+  const project = (row: Row, selected: string): Row => {
+    if (selected === "*") return row;
+    const projected: Row = {};
+    for (const column of selected.split(",").map((part) => part.trim())) {
+      projected[column] = row[column];
+    }
+    return projected;
+  };
+
   const service = {
     from: vi.fn((table: string) => {
-      expect(table).toBe("prep_quantitative_items");
-      const filters: Array<[string, unknown]> = [];
+      expect(Object.keys(tables)).toContain(table);
+      const rows = tables[table];
+      const filters: Array<(row: Row) => boolean> = [];
       let selected = "*";
       const builder: any = {
         upsert: async (row: Row) => {
@@ -48,26 +62,34 @@ function makeStore() {
           return builder;
         },
         eq: (key: string, value: unknown) => {
-          filters.push([key, value]);
+          filters.push((row) => row[key] === value);
+          return builder;
+        },
+        in: (key: string, values: unknown[]) => {
+          filters.push((row) => values.includes(row[key]));
           return builder;
         },
         maybeSingle: async () => {
-          const found = rows.find((row) =>
-            filters.every(([key, value]) => row[key] === value)
-          );
-          if (!found) return { data: null, error: null };
-          if (selected === "*") return { data: found, error: null };
-          const projected: Row = {};
-          for (const column of selected.split(",").map((part) => part.trim())) {
-            projected[column] = found[column];
-          }
-          return { data: projected, error: null };
+          const found = rows.find((row) => filters.every((filter) => filter(row)));
+          return { data: found ? project(found, selected) : null, error: null };
         },
+        then: (
+          resolve: (result: { data: Row[]; error: null }) => unknown,
+          reject?: (reason: unknown) => unknown
+        ) =>
+          Promise.resolve({
+            data: rows.filter((row) => filters.every((filter) => filter(row))).map((row) => project(row, selected)),
+            error: null,
+          }).then(resolve, reject),
       };
       return builder;
     }),
   };
-  return { rows, service };
+  return {
+    ...tables,
+    rows: tables.prep_quantitative_items,
+    service,
+  };
 }
 
 type Options = {
@@ -143,6 +165,7 @@ describe("SCEN-QS-08: an eligible child receives safe items", () => {
       expect(item).not.toHaveProperty("correct_answer");
       expect(item).not.toHaveProperty("correctAnswer");
       expect(item).not.toHaveProperty("explanation");
+      expect(item).not.toHaveProperty("trap_types");
       expect(item.stem.trim()).not.toBe("");
       expect(item.options).toHaveLength(4);
       expect(["ssat_middle", "ssat_upper"]).toContain(item.difficulty);
@@ -219,6 +242,103 @@ describe("SCEN-QS-10: tampered session rejected", () => {
   });
 });
 
+const storedItem = (id: string, status = "published"): Row => ({
+  id,
+  template_id: `template-${id}`,
+  seed: 1,
+  domain: "arithmetic",
+  difficulty: "ssat_middle",
+  stem: `stem ${id}`,
+  options: ["a", "b", "c", "d"],
+  correct_answer: "a",
+  explanation: "because",
+  trap_types: [null, "off_by_one", "sign_error", "unit_mismatch"],
+  status,
+});
+
+describe("SCEN-QS-23: a scheduled plan executes its item ids", () => {
+  it("resolves published ids in caller order, dedupes, and skips drafts", async () => {
+    const { store } = wire();
+    store.prep_quantitative_items.push(
+      storedItem("q1"),
+      storedItem("q2"),
+      storedItem("q3"),
+      storedItem("draft", "draft")
+    );
+
+    const response = await POST(
+      request({ childId: "child-1", itemIds: ["q3", "q1", "q3", "draft", "missing"] })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.items.map((item: Row) => item.id)).toEqual(["q3", "q1"]);
+    for (const item of body.items) {
+      expect(Object.keys(item).sort()).toEqual(
+        ["difficulty", "domain", "id", "options", "stem"].sort()
+      );
+      expect(item).not.toHaveProperty("trap_types");
+    }
+    // Scheduled execution never generates a substitute listing.
+    expect(store.prep_quantitative_items).toHaveLength(4);
+  });
+
+  it("returns an empty queue when no scheduled id resolves", async () => {
+    const { store } = wire();
+    const response = await POST(
+      request({ childId: "child-1", itemIds: ["missing"], mistakeIds: ["missing"] })
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).items).toEqual([]);
+    expect(store.prep_quantitative_items).toEqual([]);
+  });
+});
+
+describe("SCEN-QS-24: mistake refs resolve to their quantitative item", () => {
+  it("keeps mistake order, ignores non-quantitative and foreign mistakes, and dedupes", async () => {
+    const { store } = wire();
+    store.prep_quantitative_items.push(
+      storedItem("q1"),
+      storedItem("q2"),
+      storedItem("q3")
+    );
+    store.prep_mistakes.push(
+      { id: "m1", child_id: "child-1", domain: "quantitative", item_ref_id: "q2" },
+      { id: "m2", child_id: "child-1", domain: "reading", item_ref_id: "q3" },
+      { id: "m3", child_id: "child-1", domain: "quantitative", item_ref_id: "q1" },
+      { id: "m4", child_id: "child-2", domain: "quantitative", item_ref_id: "q3" }
+    );
+
+    const response = await POST(
+      request({ childId: "child-1", mistakeIds: ["m1", "m2", "m3", "m4"] })
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).items.map((item: Row) => item.id)).toEqual([
+      "q2",
+      "q1",
+    ]);
+  });
+
+  it("puts mistake items before requested drills and collapses a duplicate", async () => {
+    const { store } = wire();
+    store.prep_quantitative_items.push(storedItem("q1"), storedItem("q2"));
+    store.prep_mistakes.push({
+      id: "m1",
+      child_id: "child-1",
+      domain: "quantitative",
+      item_ref_id: "q2",
+    });
+
+    const response = await POST(
+      request({ childId: "child-1", itemIds: ["q1", "q2"], mistakeIds: ["m1"] })
+    );
+    expect((await response.json()).items.map((item: Row) => item.id)).toEqual([
+      "q2",
+      "q1",
+    ]);
+  });
+});
+
 describe("owning parent and request validation", () => {
   it("an owning parent can request the drill on the child's behalf", async () => {
     wire({ userId: "parent-1" });
@@ -235,6 +355,9 @@ describe("owning parent and request validation", () => {
     ["non-integer count", { childId: "child-1", count: 2.5 }],
     ["negative seed", { childId: "child-1", seed: -1 }],
     ["bad difficulty", { childId: "child-1", difficulty: "sat" }],
+    ["itemIds is not an array", { childId: "child-1", itemIds: "q1" }],
+    ["itemIds has an empty id", { childId: "child-1", itemIds: [""] }],
+    ["mistakeIds is not an array", { childId: "child-1", mistakeIds: 7 }],
     ["missing childId", {}],
   ])("400 for %s", async (_label, payload) => {
     wire();

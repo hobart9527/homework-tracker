@@ -549,11 +549,13 @@ describe("Quantitative items are curriculum with protected keys (074)", () => {
     const grants = grantsOn(quantitative, "TABLE public.prep_quantitative_items");
     expect(grants).toEqual([
       "REVOKE ALL ON TABLE public.prep_quantitative_items FROM PUBLIC, anon, authenticated;",
-      "GRANT SELECT (id, template_id, domain, difficulty, stem, options, trap_types, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;",
+      "GRANT SELECT (id, template_id, domain, difficulty, stem, options, status, created_at) ON TABLE public.prep_quantitative_items TO authenticated;",
     ]);
     const selectGrant = grants.find((line) => line.startsWith("GRANT SELECT")) ?? "";
     expect(selectGrant).not.toContain("correct_answer");
     expect(selectGrant).not.toContain("explanation");
+    // trap_types is aligned with options and null marks the correct option.
+    expect(selectGrant).not.toContain("trap_types");
     expect(selectGrant).not.toMatch(/^GRANT SELECT ON/);
     // SCEN-QS-07: no INSERT / UPDATE / DELETE grant exists for any client role.
     expect(grants.some((line) => /^GRANT (INSERT|UPDATE|DELETE)/.test(line))).toBe(false);

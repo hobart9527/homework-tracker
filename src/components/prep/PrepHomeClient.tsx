@@ -8,7 +8,7 @@ import { useTranslation } from "@/hooks/useTranslation";
 import { createClient } from "@/lib/supabase/client";
 import type { DailyMixItem } from "@/lib/prep/daily-mix";
 import type { DailyMixResponse } from "./prepClient";
-import { decideLaunch, writePlan, type LaunchDecision } from "./sessionPlan";
+import { decideLaunch, fitToBudget, writePlan, type LaunchDecision } from "./sessionPlan";
 
 /**
  * /prep — today's Adaptive Daily Mix launcher. Reads
@@ -107,6 +107,23 @@ export default function PrepHomeClient() {
   const hasWeekendBlock = weekendMinutes != null;
   const mixLaunch = decideLaunch(mix, "daily_mix");
   const weekendLaunch = decideLaunch(weekendMix, "section_block");
+  const quantitativePlanItems = mix
+    ? fitToBudget(mix.items, mix.budgetMinutes)
+    : [];
+  // A plan reaches the quantitative drill when the mix has quantitative
+  // content: a targeted quantitative drill or a due mistake (the server names
+  // the mistake's domain only when it resolves it).
+  const hasQuantitativePlan = quantitativePlanItems.some(
+    (item) => item.kind === "quantitative" || item.kind === "mistake_redrill"
+  );
+  const onQuantitativeLaunch = () => {
+    if (!mix || !hasQuantitativePlan) return;
+    writePlan({
+      mode: mix.mode,
+      budgetMinutes: mix.budgetMinutes,
+      items: quantitativePlanItems,
+    });
+  };
 
   // Launching stores the plan for the drill. When nothing in the mix can
   // start, the click is cancelled so the link cannot navigate; the notice
@@ -226,6 +243,8 @@ export default function PrepHomeClient() {
           <Link
             href="/prep/quantitative"
             data-testid="quantitative-launch"
+            data-plan={hasQuantitativePlan ? "true" : "false"}
+            onClick={onQuantitativeLaunch}
             className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
           >
             {t("prep.quantitative.start")}

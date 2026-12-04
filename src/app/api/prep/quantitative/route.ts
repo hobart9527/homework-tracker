@@ -27,9 +27,99 @@ import { QUANTITATIVE_DOMAINS } from "@/lib/prep/quantitative/types";
 
 const DEFAULT_ITEM_COUNT = 10;
 const MAX_ITEM_COUNT = 20;
+const SAFE_ITEM_COLUMNS = "id, domain, difficulty, stem, options";
+
+type SafeQuantitativeItem = {
+  id: string;
+  domain: string;
+  difficulty: string;
+  stem: string;
+  options: unknown;
+};
+
+type ServiceClient = Awaited<ReturnType<typeof createServiceRoleClient>>;
 
 function randomSeed(): number {
   return Math.floor(Math.random() * 0x7fffffff);
+}
+
+function isIdList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_ITEM_COUNT &&
+    value.every((entry) => typeof entry === "string" && entry.trim() !== "")
+  );
+}
+
+/**
+ * Resolves a launched plan to stored published items. Due mistakes come first
+ * because the assembler puts them before targeted drills; within each list the
+ * caller's order is kept. Duplicate item ids collapse to their first position,
+ * and a non-quantitative or unpublished reference simply yields nothing.
+ */
+async function loadScheduledItems(
+  service: ServiceClient,
+  childId: string,
+  itemIds: string[],
+  mistakeIds: string[]
+): Promise<{ items: SafeQuantitativeItem[]; error: string | null }> {
+  const items: SafeQuantitativeItem[] = [];
+  const seen = new Set<string>();
+
+  if (mistakeIds.length > 0) {
+    const { data: mistakes, error: mistakeError } = await service
+      .from("prep_mistakes")
+      .select("id, item_ref_id")
+      .in("id", mistakeIds)
+      .eq("child_id", childId)
+      .eq("domain", "quantitative");
+    if (mistakeError) return { items: [], error: mistakeError.message };
+
+    const refById = new Map(
+      (mistakes ?? []).map((mistake) => [mistake.id, mistake.item_ref_id])
+    );
+    const refs: string[] = [];
+    for (const mistakeId of mistakeIds) {
+      const ref = refById.get(mistakeId);
+      if (ref && !refs.includes(ref)) refs.push(ref);
+    }
+
+    if (refs.length > 0) {
+      const { data: rows, error: itemError } = await service
+        .from("prep_quantitative_items")
+        .select(SAFE_ITEM_COLUMNS)
+        .in("id", refs)
+        .eq("status", "published");
+      if (itemError) return { items: [], error: itemError.message };
+      const rowById = new Map((rows ?? []).map((row) => [row.id, row]));
+      for (const ref of refs) {
+        const row = rowById.get(ref);
+        if (row && !seen.has(row.id)) {
+          seen.add(row.id);
+          items.push(row as SafeQuantitativeItem);
+        }
+      }
+    }
+  }
+
+  if (itemIds.length > 0) {
+    const { data: rows, error } = await service
+      .from("prep_quantitative_items")
+      .select(SAFE_ITEM_COLUMNS)
+      .in("id", itemIds)
+      .eq("status", "published");
+    if (error) return { items: [], error: error.message };
+    const rowById = new Map((rows ?? []).map((row) => [row.id, row]));
+    for (const itemId of itemIds) {
+      const row = rowById.get(itemId);
+      if (row && !seen.has(row.id)) {
+        seen.add(row.id);
+        items.push(row as SafeQuantitativeItem);
+      }
+    }
+  }
+
+  return { items, error: null };
 }
 
 function generate(
@@ -69,13 +159,28 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { childId, domain, difficulty, count, seed } = body as {
+  const { childId, domain, difficulty, count, seed, itemIds, mistakeIds } = body as {
     childId?: unknown;
     domain?: unknown;
     difficulty?: unknown;
     count?: unknown;
     seed?: unknown;
+    itemIds?: unknown;
+    mistakeIds?: unknown;
   };
+
+  if (itemIds !== undefined && !isIdList(itemIds)) {
+    return NextResponse.json(
+      { error: `itemIds must be an array of at most ${MAX_ITEM_COUNT} non-empty ids` },
+      { status: 400 }
+    );
+  }
+  if (mistakeIds !== undefined && !isIdList(mistakeIds)) {
+    return NextResponse.json(
+      { error: `mistakeIds must be an array of at most ${MAX_ITEM_COUNT} non-empty ids` },
+      { status: 400 }
+    );
+  }
 
   if (typeof childId !== "string" || childId.trim() === "") {
     return NextResponse.json(
@@ -148,6 +253,24 @@ export async function POST(request: Request) {
     }
   }
 
+  const service = await createServiceRoleClient();
+
+  // A launched plan executes what the launcher scheduled. An empty resolution
+  // returns an empty queue; the drill asks for a fresh set in that case rather
+  // than this route silently substituting one.
+  if (itemIds !== undefined || mistakeIds !== undefined) {
+    const scheduled = await loadScheduledItems(
+      service,
+      childId,
+      (itemIds as string[] | undefined) ?? [],
+      (mistakeIds as string[] | undefined) ?? []
+    );
+    if (scheduled.error) {
+      return NextResponse.json({ error: scheduled.error }, { status: 500 });
+    }
+    return NextResponse.json({ items: scheduled.items });
+  }
+
   let generated: GeneratedQuantitativeItem[];
   try {
     generated = generate(
@@ -163,7 +286,6 @@ export async function POST(request: Request) {
     throw error;
   }
 
-  const service = await createServiceRoleClient();
   const items: Array<{
     id: string;
     domain: string;

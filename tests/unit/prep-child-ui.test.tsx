@@ -29,6 +29,10 @@ vi.mock("@/hooks/useTranslation", () => {
         "prep.home.kindLabel.reading": "阅读练习",
         "prep.home.unsupportedKind": "这次混练里没有可以启动的练习：{kinds}暂不支持，请换一个项目再试。",
         "prep.home.partialLaunch": "开始后只练习语文题目；{kinds}暂不支持，不会进入本次练习。",
+        "prep.home.kindLabel.quantitative": "数学练习",
+        "prep.quantitative.title": "SSAT 数学练习",
+        "prep.quantitative.subtitle": "限时逐题训练，不用计算器。",
+        "prep.quantitative.start": "开始数学练习",
         "prep.verbal.title": "SSAT 语文练习",
         "prep.verbal.synonymDrill": "同义词速练",
         "prep.verbal.analogyDrill": "类比桥梁训练",
@@ -124,6 +128,7 @@ import PrepCheckinBanner from "@/components/prep/PrepCheckinBanner";
 import {
   PLAN_STORAGE_KEY,
   buildDrillQueue,
+  buildQuantitativeQueue,
   decideLaunch,
   fitToBudget,
   readPlan,
@@ -1302,7 +1307,7 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
     [
       "a kind the drill does not know",
       [{ kind: "quantitative", refId: "q-9", estimatedMinutes: 5 }],
-      ["prep.home.kindLabel.quantitative"],
+      ["数学练习"],
     ],
     ["nothing at all", [], []],
   ])(
@@ -1437,6 +1442,41 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
 
     expect(router.push).toHaveBeenCalledWith("/prep/verbal", { scroll: true });
     expect(readPlan()).toEqual({ mode: "daily_mix", budgetMinutes: 30, items: MIX_ITEMS });
+  });
+
+  it("the quantitative launch writes the assembled plan when the mix has quantitative content", async () => {
+    const items = [
+      { kind: "mistake_redrill", refId: "m-1", estimatedMinutes: 2 },
+      { kind: "quantitative", refId: "q-1", estimatedMinutes: 2 },
+      { kind: "verbal", refId: "v-1", estimatedMinutes: 3 },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse({ ...MIX_RESPONSE, items })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { router } = renderHome();
+    await waitFor(() => expect(screen.getByTestId("quantitative-launch")).toBeInTheDocument());
+    const launch = screen.getByTestId("quantitative-launch");
+    expect(launch.getAttribute("data-plan")).toBe("true");
+
+    act(() => {
+      launch.click();
+    });
+
+    expect(router.push).toHaveBeenCalledWith("/prep/quantitative", { scroll: true });
+    expect(readPlan()).toEqual({ mode: "daily_mix", budgetMinutes: 30, items });
+    // The drill's scheduled refs come straight from that assembled mix.
+    expect(buildQuantitativeQueue(readPlan())).toEqual({
+      itemIds: ["q-1"],
+      mistakeIds: ["m-1"],
+    });
   });
 
   it("a mix that starts with only its verbal items names the kinds left out", async () => {
@@ -1822,6 +1862,27 @@ describe("Plan queue (sessionPlan)", () => {
     ]);
     // Standalone: the listing is the queue.
     expect(buildDrillQueue(null, listed)).toEqual(listed);
+  });
+
+  it("buildQuantitativeQueue keeps scheduled items and mistake refs in plan order", () => {
+    const plan = {
+      mode: "daily_mix" as const,
+      budgetMinutes: 30,
+      items: [
+        entry("m-1", 2, "mistake_redrill"),
+        entry("q-1", 2, "quantitative"),
+        entry("v-1", 1, "verbal"),
+        entry("m-2", 2, "mistake_redrill"),
+        entry("q-2", 2, "quantitative"),
+        entry("q-1", 2, "quantitative"),
+        entry("m-1", 2, "mistake_redrill"),
+      ],
+    };
+    expect(buildQuantitativeQueue(plan)).toEqual({
+      itemIds: ["q-1", "q-2"],
+      mistakeIds: ["m-1", "m-2"],
+    });
+    expect(buildQuantitativeQueue(null)).toEqual({ itemIds: [], mistakeIds: [] });
   });
 
   it("decideLaunch hands over the fitted queue and defers every other item at its position", () => {

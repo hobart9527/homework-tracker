@@ -74,6 +74,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import PrepQuantitativeDrill from "@/components/prep/PrepQuantitativeDrill";
+import { PLAN_STORAGE_KEY, writePlan } from "@/components/prep/sessionPlan";
 
 const ITEMS = [
   {
@@ -177,6 +178,7 @@ async function waitForDrill() {
 }
 
 beforeEach(() => {
+  window.sessionStorage.removeItem(PLAN_STORAGE_KEY);
   createClientMock.mockReset();
   createClientMock.mockImplementation(() =>
     makeSupabaseClient({ id: "child-1", prep_enabled: true, prep_tracks: ["ssat"] })
@@ -186,6 +188,90 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+const SCHEDULED = [
+  {
+    id: "q-a",
+    domain: "arithmetic",
+    difficulty: "ssat_middle",
+    stem: "Scheduled arithmetic item",
+    options: ["1", "2", "3", "4"],
+  },
+  {
+    id: "q-b",
+    domain: "algebra",
+    difficulty: "ssat_middle",
+    stem: "Scheduled algebra item",
+    options: ["5", "6", "7", "8"],
+  },
+];
+
+describe("SCEN-QS-16/23: a launched plan reaches the drill and is consumed", () => {
+  it("the daily-mix plan is sent as itemIds and mistakeIds, without count generation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T10:00:00Z"));
+    writePlan({
+      mode: "daily_mix",
+      budgetMinutes: 30,
+      items: [
+        { kind: "mistake_redrill", refId: "m-1", estimatedMinutes: 2 },
+        { kind: "quantitative", refId: "q-a", estimatedMinutes: 2 },
+        { kind: "verbal", refId: "v-1", estimatedMinutes: 1 },
+        { kind: "quantitative", refId: "q-b", estimatedMinutes: 2 },
+      ],
+    });
+
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      return Promise.resolve(
+        jsonResponse({
+          items: body.itemIds ? SCHEDULED : ITEMS,
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(createElement(PrepQuantitativeDrill));
+    await waitForDrill();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(body).toEqual({
+      childId: "child-1",
+      itemIds: ["q-a", "q-b"],
+      mistakeIds: ["m-1"],
+    });
+    expect(screen.getByTestId("quantitative-stem").textContent).toContain("Scheduled");
+  });
+
+  it("falls back to a fresh listing only when the plan resolves empty", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T10:00:00Z"));
+    writePlan({
+      mode: "daily_mix",
+      budgetMinutes: 30,
+      items: [{ kind: "quantitative", refId: "q-gone", estimatedMinutes: 2 }],
+    });
+
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      return Promise.resolve(
+        jsonResponse({ items: body.count === undefined ? [] : ITEMS })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(createElement(PrepQuantitativeDrill));
+    await waitForDrill();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const scheduled = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(scheduled.itemIds).toEqual(["q-gone"]);
+    expect(scheduled.count).toBeUndefined();
+    const fresh = JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body));
+    expect(fresh).toEqual({ childId: "child-1", count: 5 });
+  });
 });
 
 describe("SCEN-QS-17: the timer resets per item", () => {
