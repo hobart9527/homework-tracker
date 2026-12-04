@@ -90,7 +90,7 @@ export function sanitizeSessionAnswers(
     if (!isPrepDomain(candidate.domain)) {
       return {
         ok: false,
-        error: `answers[${i}].domain must be verbal_synonym, verbal_analogy, or reading`,
+        error: `answers[${i}].domain must be verbal_synonym, verbal_analogy, reading, or quantitative`,
       };
     }
     if (

@@ -2,7 +2,7 @@
 
 Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not push, do not apply the migration to any database, do not touch production.
 
-- [ ] 1.1 T-01 Schema, deterministic engine, and grading branch
+- [x] 1.1 T-01 Schema, deterministic engine, and grading branch
   Depends on: none
   Write scope: `supabase/migrations/074_quantitative_studio.sql`, `src/lib/supabase/types.ts`, `src/lib/prep/quantitative/**`, `tests/unit/prep-quantitative-templates.test.ts`, `tests/unit/prep-quantitative-completion.test.ts`
   Entry: `src/lib/prep/quantitative/index.ts`

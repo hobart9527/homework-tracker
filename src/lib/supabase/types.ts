@@ -1019,6 +1019,51 @@ export type Database = {
           },
         ]
       }
+      prep_quantitative_items: {
+        Row: {
+          correct_answer: string
+          created_at: string
+          difficulty: string
+          domain: string
+          explanation: string
+          id: string
+          options: Json
+          seed: number
+          status: string
+          stem: string
+          template_id: string
+          trap_types: Json
+        }
+        Insert: {
+          correct_answer: string
+          created_at?: string
+          difficulty: string
+          domain: string
+          explanation: string
+          id?: string
+          options: Json
+          seed: number
+          status?: string
+          stem: string
+          template_id: string
+          trap_types?: Json
+        }
+        Update: {
+          correct_answer?: string
+          created_at?: string
+          difficulty?: string
+          domain?: string
+          explanation?: string
+          id?: string
+          options?: Json
+          seed?: number
+          status?: string
+          stem?: string
+          template_id?: string
+          trap_types?: Json
+        }
+        Relationships: []
+      }
       prep_sessions: {
         Row: {
           check_in_id: string | null
