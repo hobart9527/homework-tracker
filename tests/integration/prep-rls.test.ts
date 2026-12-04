@@ -1677,6 +1677,18 @@ gated("Prep RLS database probes", () => {
     );
     expect(service.rows[0].lectures).toBeGreaterThanOrEqual(2);
     expect(service.rows[0].questions).toBeGreaterThanOrEqual(4);
+
+    // The claim state is legal but still invisible: RLS exposes published only.
+    await asAdmin((sql) =>
+      sql("UPDATE public.prep_listening_lectures SET status = 'preparing' WHERE id = $1::uuid", [LISTEN_SLEEP])
+    );
+    const duringClaim = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id FROM public.prep_listening_lectures")
+    );
+    expect(duringClaim.rows).toEqual([]);
+    await asAdmin((sql) =>
+      sql("UPDATE public.prep_listening_lectures SET status = 'draft' WHERE id = $1::uuid", [LISTEN_SLEEP])
+    );
   });
 
   it("SCEN-LIST-05: transcripts and answer keys stay unreadable; safe columns and questions succeed", async () => {

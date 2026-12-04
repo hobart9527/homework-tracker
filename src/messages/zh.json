@@ -572,6 +572,8 @@
       "netScore": "净得分：{net}（答对 {correct}，答错 {incorrect}，跳过 {skipped}）",
       "explanation": "解析",
       "unavailable": "这篇讲座的音频暂时不可用，无法播放，也不会记录答案。",
+      "preparing": "音频正在准备中，请稍后重试。",
+      "retry": "重新准备音频",
       "continue": "继续",
       "loadError": "听力练习加载失败，请稍后重试。",
       "empty": "暂时没有可练习的听力讲座。",

@@ -41,7 +41,7 @@ type ListeningQuestion = {
 };
 
 type PreparedLecture = {
-  status: "ready" | "audio_unavailable";
+  status: "ready" | "preparing" | "audio_unavailable";
   lecture: ListeningLecture;
   questions: ListeningQuestion[];
 };
@@ -428,6 +428,31 @@ export default function PrepListeningDrill() {
     return (
       <div className="px-4 py-10 text-center text-ink-500">
         {t("prep.listening.empty")}
+      </div>
+    );
+  }
+
+  if (current.status === "preparing") {
+    return (
+      <div className="px-4 py-6 max-w-2xl mx-auto space-y-4">
+        <h1 className="text-xl font-bold text-forest-800">
+          {t("prep.listening.title")}
+        </h1>
+        <div
+          role="status"
+          data-testid="listening-preparing"
+          className="text-ink-700 bg-cream-50 border border-ink-200 rounded-xl px-4 py-3"
+        >
+          <p className="font-semibold">{current.lecture.title}</p>
+          <p className="text-sm mt-1">{t("prep.listening.preparing")}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => router.refresh()}
+          className="w-full rounded-xl bg-forest-500 text-white font-semibold min-h-[48px] px-4"
+        >
+          {t("prep.listening.retry")}
+        </button>
       </div>
     );
   }

@@ -708,6 +708,21 @@ describe("Listening curriculum protects transcripts and keys (075)", () => {
     expect(body).toContain("PREP_ITEM_NOT_FOUND");
   });
 
+  it("accepts the preparing claim state while reads stay published-only", () => {
+    expect(listening).toContain(
+      "CHECK (status IN ('draft', 'preparing', 'published', 'audio_unavailable'))"
+    );
+    expect(listening).toContain(
+      "DROP CONSTRAINT IF EXISTS prep_listening_lectures_status_check"
+    );
+    // The authenticated read policy still names only published rows.
+    const published = parsePolicies(listening).find(
+      (policy) =>
+        policy.table === "prep_listening_lectures" && policy.command === "SELECT"
+    );
+    expect(published?.using).toBe("status = 'published'");
+  });
+
   it("seeds lectures and questions idempotently with fixed ids", () => {
     expect(listening).toContain("ON CONFLICT DO NOTHING");
     expect(listening).toContain("'0f000000-0000-4000-8000-000000000001'");

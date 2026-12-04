@@ -129,6 +129,10 @@ function makeService(tables: Record<string, Row[]>) {
         filters.push((row) => values.includes(row[key]));
         return builder;
       },
+      is: (key: string, value: unknown) => {
+        filters.push((row) => row[key] === value);
+        return builder;
+      },
       order: (_key: string, _options?: unknown) => builder,
       maybeSingle: async () => {
         const result = resolve();
@@ -485,5 +489,130 @@ describe("request validation", () => {
       prepareRequest({ childId: "child-1", lectureId: "missing" })
     );
     expect(response.status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Claimed preparation (SCEN-LIST-22, 23, 24)
+// ---------------------------------------------------------------------------
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function rowById(service: ReturnType<typeof makeService>, id: string): Row {
+  const row = service.tables.prep_listening_lectures.find((entry) => entry.id === id);
+  if (!row) throw new Error(`missing lecture ${id}`);
+  return row;
+}
+
+describe("SCEN-LIST-22: concurrent preparation serializes on the database claim", () => {
+  it("runs one synthesis and one upload, and both callers receive the same URL", async () => {
+    const { service } = wire();
+
+    const [first, second] = await Promise.all([
+      POST(prepareRequest({ childId: "child-1", lectureId: "lecture-1" })),
+      POST(prepareRequest({ childId: "child-1", lectureId: "lecture-1" })),
+    ]);
+    const firstBody = await first.json();
+    const secondBody = await second.json();
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(service.calls).toEqual({ synthesis: 1, upload: 1 });
+    expect(firstBody.status).toBe("ready");
+    expect(secondBody.status).toBe("ready");
+    expect(firstBody.lecture.audioUrl).toBe(secondBody.lecture.audioUrl);
+    expect(firstBody.lecture.audioUrl).toBe(
+      "https://cdn.example/reading-audios/audio/listening/lecture-1.mp3"
+    );
+    expect(rowById(service, "lecture-1").status).toBe("published");
+  });
+});
+
+describe("SCEN-LIST-23: a slow failure cannot overwrite a published lecture", () => {
+  it("keeps the newer published row when the failing claim loses its guard", async () => {
+    const { service } = wire();
+    const synthesis = deferred<{
+      audioBytes: Uint8Array;
+      mimeType: "audio/mpeg";
+      voice: string;
+      durationSecondsEstimate: number;
+    }>();
+    synthesizeEnglishMock.mockImplementationOnce(() => {
+      service.calls.synthesis += 1;
+      return synthesis.promise;
+    });
+
+    const pending = POST(
+      prepareRequest({ childId: "child-1", lectureId: "lecture-1" })
+    );
+
+    // The claim holder is synthesizing; another request publishes the row.
+    await vi.waitFor(() => {
+      expect(rowById(service, "lecture-1").status).toBe("preparing");
+    });
+    Object.assign(rowById(service, "lecture-1"), {
+      status: "published",
+      audio_url: "https://cdn.example/reading-audios/audio/listening/winner.mp3",
+      audio_path: "audio/listening/winner.mp3",
+    });
+
+    synthesis.reject(new Error("slow synthesis failed"));
+    const response = await pending;
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.status).toBe("ready");
+    expect(body.lecture.audioUrl).toBe(
+      "https://cdn.example/reading-audios/audio/listening/winner.mp3"
+    );
+    // The guarded failure transition did not match the published row.
+    expect(rowById(service, "lecture-1")).toMatchObject({
+      status: "published",
+      audio_url: "https://cdn.example/reading-audios/audio/listening/winner.mp3",
+    });
+    expect(service.calls.upload).toBe(0);
+  });
+});
+
+describe("SCEN-LIST-24: an audio failure recovers on a later request", () => {
+  it("retries an audio_unavailable lecture and publishes it once the key exists", async () => {
+    const { service } = wire({ configured: false });
+
+    const first = await POST(
+      prepareRequest({ childId: "child-1", lectureId: "lecture-1" })
+    );
+    expect((await first.json()).status).toBe("audio_unavailable");
+    expect(rowById(service, "lecture-1").status).toBe("audio_unavailable");
+    expect(service.calls).toEqual({ synthesis: 0, upload: 0 });
+
+    // The key is provisioned (or the network recovers): a later request claims
+    // the retryable row instead of treating audio_unavailable as terminal.
+    isTtsConfiguredMock.mockReturnValue(true);
+    const second = await POST(
+      prepareRequest({ childId: "child-1", lectureId: "lecture-1" })
+    );
+    const body = await second.json();
+
+    expect(second.status).toBe(200);
+    expect(body.status).toBe("ready");
+    expect(body.lecture.audioUrl).toBe(
+      "https://cdn.example/reading-audios/audio/listening/lecture-1.mp3"
+    );
+    expect(service.calls).toEqual({ synthesis: 1, upload: 1 });
+    expect(rowById(service, "lecture-1").status).toBe("published");
   });
 });

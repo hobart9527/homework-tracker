@@ -22,8 +22,6 @@ import { uploadListeningAudio } from "@/lib/reading/audio-uploader";
  * `explanation` or storage path.
  */
 
-const SAFE_LECTURE_COLUMNS =
-  "id, slug, title, topic, difficulty, duration_seconds, audio_url, status, created_at";
 const SAFE_QUESTION_COLUMNS = "id, lecture_id, sequence, question_type, stem, options";
 const FULL_LECTURE_COLUMNS =
   "id, slug, title, topic, difficulty, duration_seconds, script, audio_url, audio_path, status, created_at";
@@ -65,7 +63,7 @@ type SafeQuestion = {
 };
 
 type PreparedLecture = {
-  status: "ready" | "audio_unavailable";
+  status: "ready" | "preparing" | "audio_unavailable";
   lecture: SafeLecture;
   questions: SafeQuestion[];
 };
@@ -104,109 +102,46 @@ async function loadQuestions(
   return { questions: (data ?? []) as SafeQuestion[], error: null };
 }
 
-/**
- * Returns the lecture prepared for a drill. The stored row decides what is
- * needed; a published lecture with an audio URL is never synthesized twice.
- */
-async function prepareLecture(
+/** How long a losing request waits to observe the winner's outcome. */
+const CLAIM_RETRY_LIMIT = 2;
+const PREPARING_POLL_ATTEMPTS = 10;
+const PREPARING_POLL_MS = 10;
+
+type PreparationOutcome = { prepared: PreparedLecture | null; error: string | null };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function preparingState(lecture: FullLecture): PreparedLecture {
+  return { status: "preparing", lecture: safeLecture(lecture), questions: [] };
+}
+
+function unavailableState(lecture: FullLecture): PreparedLecture {
+  return {
+    status: "audio_unavailable",
+    lecture: safeLecture({ ...lecture, status: "audio_unavailable" }),
+    questions: [],
+  };
+}
+
+async function readLecture(
   service: ServiceClient,
   lectureId: string
-): Promise<{ prepared: PreparedLecture | null; error: string | null }> {
+): Promise<{ lecture: FullLecture | null; error: string | null }> {
   const { data, error } = await service
     .from("prep_listening_lectures")
     .select(FULL_LECTURE_COLUMNS)
     .eq("id", lectureId)
     .maybeSingle();
-  if (error) return { prepared: null, error: error.message };
-  if (!data) return { prepared: null, error: null };
+  if (error) return { lecture: null, error: error.message };
+  return { lecture: (data as FullLecture | null) ?? null, error: null };
+}
 
-  let lecture = data as FullLecture;
-
-  if (lecture.status !== "audio_unavailable" && !lecture.audio_url) {
-    if (!isTtsConfigured()) {
-      const { error: updateError } = await service
-        .from("prep_listening_lectures")
-        .update({ status: "audio_unavailable" })
-        .eq("id", lecture.id);
-      if (updateError) return { prepared: null, error: updateError.message };
-      return {
-        prepared: {
-          status: "audio_unavailable",
-          lecture: safeLecture({ ...lecture, status: "audio_unavailable" }),
-          questions: [],
-        },
-        error: null,
-      };
-    }
-
-    try {
-      const audio = await synthesizeEnglish({ text: lecture.script });
-      const upload = await uploadListeningAudio(service, {
-        lectureId: lecture.id,
-        audioBytes: audio.audioBytes,
-        voice: audio.voice,
-        durationSecondsEstimate: audio.durationSecondsEstimate,
-      });
-      const { data: updated, error: updateError } = await service
-        .from("prep_listening_lectures")
-        .update({
-          audio_url: upload.publicUrl,
-          audio_path: upload.storagePath,
-          status: "published",
-        })
-        .eq("id", lecture.id)
-        .select(SAFE_LECTURE_COLUMNS)
-        .maybeSingle();
-      if (updateError) return { prepared: null, error: updateError.message };
-      if (!updated) return { prepared: null, error: "lecture row disappeared" };
-      lecture = { ...lecture, ...(updated as Partial<FullLecture>), status: "published" } as FullLecture;
-    } catch {
-      // Explicit, honest state: the lecture is not playable and the client is
-      // told so. A later request may retry once the key/network recovers.
-      const { data: updated, error: updateError } = await service
-        .from("prep_listening_lectures")
-        .update({ status: "audio_unavailable" })
-        .eq("id", lecture.id)
-        .select(SAFE_LECTURE_COLUMNS)
-        .maybeSingle();
-      if (updateError) return { prepared: null, error: updateError.message };
-      return {
-        prepared: {
-          status: "audio_unavailable",
-          lecture: safeLecture(
-            (updated as FullLecture | null) ?? {
-              ...lecture,
-              status: "audio_unavailable",
-            }
-          ),
-          questions: [],
-        },
-        error: null,
-      };
-    }
-  } else if (lecture.audio_url && lecture.status === "draft") {
-    const { data: updated, error: updateError } = await service
-      .from("prep_listening_lectures")
-      .update({ status: "published" })
-      .eq("id", lecture.id)
-      .select(SAFE_LECTURE_COLUMNS)
-      .maybeSingle();
-    if (updateError) return { prepared: null, error: updateError.message };
-    lecture = { ...lecture, status: "published" };
-    if (updated) Object.assign(lecture, updated);
-  }
-
-  if (lecture.status !== "published" || !lecture.audio_url) {
-    return {
-      prepared: {
-        status: "audio_unavailable",
-        lecture: safeLecture({ ...lecture, status: "audio_unavailable" }),
-        questions: [],
-      },
-      error: null,
-    };
-  }
-
+async function readyState(
+  service: ServiceClient,
+  lecture: FullLecture
+): Promise<PreparationOutcome> {
   const questions = await loadQuestions(service, lecture.id);
   if (questions.error) return { prepared: null, error: questions.error };
   return {
@@ -215,6 +150,232 @@ async function prepareLecture(
       lecture: safeLecture(lecture),
       questions: questions.questions,
     },
+    error: null,
+  };
+}
+
+/**
+ * The atomic claim: only a draft or audio_unavailable row without audio can
+ * move to `preparing`, and only one request's UPDATE can match it.
+ */
+async function claimPreparation(
+  service: ServiceClient,
+  lectureId: string
+): Promise<{ lecture: FullLecture | null; error: string | null }> {
+  const { data, error } = await service
+    .from("prep_listening_lectures")
+    .update({ status: "preparing" })
+    .eq("id", lectureId)
+    .is("audio_url", null)
+    .in("status", ["draft", "audio_unavailable"])
+    .select(FULL_LECTURE_COLUMNS)
+    .maybeSingle();
+  if (error) return { lecture: null, error: error.message };
+  return { lecture: (data as FullLecture | null) ?? null, error: null };
+}
+
+/** Guarded publish: a lost claim cannot overwrite newer state. */
+async function publishClaim(
+  service: ServiceClient,
+  lectureId: string,
+  audioUrl: string,
+  storagePath: string
+): Promise<{ lecture: FullLecture | null; error: string | null }> {
+  const { data, error } = await service
+    .from("prep_listening_lectures")
+    .update({ audio_url: audioUrl, audio_path: storagePath, status: "published" })
+    .eq("id", lectureId)
+    .eq("status", "preparing")
+    .select(FULL_LECTURE_COLUMNS)
+    .maybeSingle();
+  if (error) return { lecture: null, error: error.message };
+  return { lecture: (data as FullLecture | null) ?? null, error: null };
+}
+
+/** Guarded failure: only the claim holder may mark the lecture unavailable. */
+async function failClaim(
+  service: ServiceClient,
+  lectureId: string
+): Promise<{ lecture: FullLecture | null; error: string | null }> {
+  const { data, error } = await service
+    .from("prep_listening_lectures")
+    .update({ status: "audio_unavailable" })
+    .eq("id", lectureId)
+    .eq("status", "preparing")
+    .select(FULL_LECTURE_COLUMNS)
+    .maybeSingle();
+  if (error) return { lecture: null, error: error.message };
+  return { lecture: (data as FullLecture | null) ?? null, error: null };
+}
+
+/**
+ * A losing request observes the winner: `published` returns the stored audio
+ * and questions, `preparing` stays an explicit non-error state, and a row that
+ * returned to a retryable state yields null so the caller can claim again.
+ */
+async function observePreparation(
+  service: ServiceClient,
+  lectureId: string
+): Promise<PreparationOutcome> {
+  const read = await readLecture(service, lectureId);
+  if (read.error) return { prepared: null, error: read.error };
+  if (!read.lecture) return { prepared: null, error: null };
+  if (read.lecture.status === "published" && read.lecture.audio_url) {
+    return readyState(service, read.lecture);
+  }
+  if (read.lecture.status === "preparing") {
+    return { prepared: preparingState(read.lecture), error: null };
+  }
+  return { prepared: null, error: null };
+}
+
+/**
+ * Waits briefly for the claim holder. A published row wins; a row that fell
+ * back to a retryable state returns null; a claim still in flight after the
+ * short poll returns the explicit `preparing` state for a client retry.
+ */
+async function waitForOutcome(
+  service: ServiceClient,
+  lectureId: string
+): Promise<PreparationOutcome> {
+  let last: FullLecture | null = null;
+  for (let attempt = 0; attempt < PREPARING_POLL_ATTEMPTS; attempt += 1) {
+    const read = await readLecture(service, lectureId);
+    if (read.error) return { prepared: null, error: read.error };
+    if (!read.lecture) return { prepared: null, error: null };
+    last = read.lecture;
+    if (read.lecture.status === "published" && read.lecture.audio_url) {
+      return readyState(service, read.lecture);
+    }
+    if (read.lecture.status !== "preparing") {
+      return { prepared: null, error: null };
+    }
+    if (attempt < PREPARING_POLL_ATTEMPTS - 1) await sleep(PREPARING_POLL_MS);
+  }
+  return { prepared: last ? preparingState(last) : null, error: null };
+}
+
+async function publishExistingAudio(
+  service: ServiceClient,
+  lecture: FullLecture
+): Promise<{ lecture: FullLecture | null; error: string | null }> {
+  const { data, error } = await service
+    .from("prep_listening_lectures")
+    .update({ status: "published" })
+    .eq("id", lecture.id)
+    .eq("status", lecture.status)
+    .select(FULL_LECTURE_COLUMNS)
+    .maybeSingle();
+  if (error) return { lecture: null, error: error.message };
+  return { lecture: (data as FullLecture | null) ?? null, error: null };
+}
+
+/**
+ * Runs after a won claim. Both terminal writes are guarded by the claim
+ * state, so a request that lost the claim — or whose claim was superseded —
+ * can never overwrite a newer published row.
+ */
+async function runPreparation(
+  service: ServiceClient,
+  lecture: FullLecture
+): Promise<PreparationOutcome> {
+  if (!isTtsConfigured()) {
+    const failed = await failClaim(service, lecture.id);
+    if (failed.error) return { prepared: null, error: failed.error };
+    if (!failed.lecture) return observePreparation(service, lecture.id);
+    return { prepared: unavailableState(failed.lecture), error: null };
+  }
+
+  try {
+    const audio = await synthesizeEnglish({ text: lecture.script });
+    const upload = await uploadListeningAudio(service, {
+      lectureId: lecture.id,
+      audioBytes: audio.audioBytes,
+      voice: audio.voice,
+      durationSecondsEstimate: audio.durationSecondsEstimate,
+    });
+    const published = await publishClaim(
+      service,
+      lecture.id,
+      upload.publicUrl,
+      upload.storagePath
+    );
+    if (published.error) return { prepared: null, error: published.error };
+    if (!published.lecture) {
+      // The claim was lost after synthesis: report the newer state, never
+      // overwrite it.
+      return observePreparation(service, lecture.id);
+    }
+    return readyState(service, published.lecture);
+  } catch {
+    const failed = await failClaim(service, lecture.id);
+    if (failed.error) return { prepared: null, error: failed.error };
+    if (failed.lecture) {
+      // The status stays retryable: a later claim recovers.
+      return { prepared: unavailableState(failed.lecture), error: null };
+    }
+    // Another request already published or moved the row on; its state wins.
+    return observePreparation(service, lecture.id);
+  }
+}
+
+/**
+ * Returns the lecture prepared for a drill. A missing lecture is null; a
+ * published lecture with audio is never synthesized twice. Retryable rows are
+ * claimed atomically, and a loser observes the winner instead of writing.
+ */
+async function prepareLecture(
+  service: ServiceClient,
+  lectureId: string
+): Promise<PreparationOutcome> {
+  let last: FullLecture | null = null;
+
+  for (let attempt = 0; attempt < CLAIM_RETRY_LIMIT; attempt += 1) {
+    const read = await readLecture(service, lectureId);
+    if (read.error) return { prepared: null, error: read.error };
+    if (!read.lecture) return { prepared: null, error: null };
+    last = read.lecture;
+
+    if (read.lecture.status === "published" && read.lecture.audio_url) {
+      return readyState(service, read.lecture);
+    }
+
+    if (read.lecture.status === "preparing") {
+      const observed = await waitForOutcome(service, lectureId);
+      if (observed.error) return observed;
+      if (observed.prepared) return observed;
+      continue;
+    }
+
+    if (read.lecture.audio_url) {
+      // Audio already exists but the row was never published: publish it
+      // without synthesizing again.
+      const published = await publishExistingAudio(service, read.lecture);
+      if (published.error) return { prepared: null, error: published.error };
+      if (published.lecture) return readyState(service, published.lecture);
+      continue;
+    }
+
+    if (
+      read.lecture.status !== "draft" &&
+      read.lecture.status !== "audio_unavailable"
+    ) {
+      return { prepared: unavailableState(read.lecture), error: null };
+    }
+
+    const claim = await claimPreparation(service, lectureId);
+    if (claim.error) return { prepared: null, error: claim.error };
+    if (claim.lecture) return runPreparation(service, claim.lecture);
+
+    // The claim was won by another request: observe it, then retry once if it
+    // fell back to a retryable state.
+    const observed = await waitForOutcome(service, lectureId);
+    if (observed.error) return observed;
+    if (observed.prepared) return observed;
+  }
+
+  return {
+    prepared: last ? preparingState(last) : null,
     error: null,
   };
 }

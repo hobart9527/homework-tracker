@@ -572,6 +572,8 @@
       "netScore": "Net score: {net} ({correct} correct, {incorrect} incorrect, {skipped} skipped)",
       "explanation": "Explanation",
       "unavailable": "Audio is unavailable for this lecture, so it cannot be played. No answers were recorded.",
+      "preparing": "Audio is being prepared. Please retry in a moment.",
+      "retry": "Retry preparation",
       "continue": "Continue",
       "loadError": "Could not load the listening drill. Please try again.",
       "empty": "No listening lectures are available right now.",

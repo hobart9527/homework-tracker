@@ -59,11 +59,15 @@ CREATE TABLE IF NOT EXISTS public.prep_listening_lectures (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-DO $$ BEGIN
-  ALTER TABLE public.prep_listening_lectures
-    ADD CONSTRAINT prep_listening_lectures_status_check
-    CHECK (status IN ('draft', 'published', 'audio_unavailable'));
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- Status lifecycle: draft -> preparing (atomic claim) -> published, or
+-- preparing -> audio_unavailable (guarded failure, retryable by a later claim).
+-- The constraint is dropped first so re-applying upgrades columns created
+-- before this amendment.
+ALTER TABLE public.prep_listening_lectures
+  DROP CONSTRAINT IF EXISTS prep_listening_lectures_status_check;
+ALTER TABLE public.prep_listening_lectures
+  ADD CONSTRAINT prep_listening_lectures_status_check
+  CHECK (status IN ('draft', 'preparing', 'published', 'audio_unavailable'));
 
 DO $$ BEGIN
   ALTER TABLE public.prep_listening_lectures

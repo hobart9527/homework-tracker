@@ -36,3 +36,23 @@ Tier 2 (`paseo-tier2`), base `6924b16d6eff0944751ef5712a39a269563c837c`.
 - The frozen TypeScript contract moved to design.md v3: `PrepDomain` gains `listening`; everything else unchanged.
 - `tests/integration/prep-rls.test.ts` now applies 075 and resets the seeded lectures to their draft, audio-free state at fixture time.
 - `audio_unavailable` responses are HTTP 200 with an explicit `status`; the drill never receives `script`, `correct_answer`, `explanation`, or `audio_path`.
+
+## Review fix (claimed preparation, SCEN-LIST-22/23/24)
+
+Contract amended at `8df6da4`. Preparation now takes an atomic database claim:
+
+- Migration 075 status CHECK gains `preparing` (`draft → preparing → published`, or `preparing → audio_unavailable`); RLS stays published-only.
+- Claim: `UPDATE ... SET status='preparing' WHERE id=? AND audio_url IS NULL AND status IN ('draft','audio_unavailable') RETURNING ...`.
+- Loser: polls briefly for the winner; `published` returns the stored URL/questions, a still-held claim returns an explicit HTTP 200 `preparing`, and a retryable row lets it claim once more.
+- Success publish and failure transition are both guarded by `status='preparing'`.
+- `audio_unavailable` is retryable, so a restored key or network recovers on a later request.
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| Lifecycle units | `npx vitest run tests/unit/prep-listening-route.test.ts tests/unit/prep-listening-completion.test.ts tests/unit/prep-rls-policies.test.ts` | 119 passed |
+| Typecheck | `npx tsc --noEmit` | exit 0 |
+| Gated probes | `TEST_DATABASE_URL=… npx vitest run tests/integration/prep-rls.test.ts` | 46 passed, 1 skipped |
+| Full suite | `npx vitest run` | 1199 passed, 54 pre-existing failures (none in Prep), 46 skipped |
+| Risk scan | `risk-scan.mjs 8df6da4 …` | `review-required` (persistence) |
+
+New tests: concurrent prepares run one synthesis/upload and return the same URL; a slow failure cannot overwrite a published row; `audio_unavailable` recovers when the key returns.
