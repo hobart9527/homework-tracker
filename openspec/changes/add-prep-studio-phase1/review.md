@@ -42,3 +42,17 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
   3. A `{ data: null, error: null }` import RPC result was reported as HTTP 200 `inserted:0`.
 - Fixes on `7dc259b` (token required, quote errors line-numbered, malformed result 500) and `fddf1e2` (quote opened inside an unquoted field rejected; full `MistakeImportResult` shape validated).
 - Final re-review: `CODE REVIEW: PASS` on `fddf1e21aa84a4e3422a1cbc65b9e02559ed6efb`; 87 tests pass, `tsc --noEmit` clean, `worker-check` PASS. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; no live database was exercised.
+
+## PREP-4
+
+- Independent review (anchasi `d26f8d8e-621f-498b-92ca-00fb97d7e764`) on the initial branch: BLOCKED with 6 findings.
+  1. Reader vocabulary save omitted `childId` and used the wrong payload keys.
+  2. Legacy import called a nonexistent `/api/prep/vocab/import`.
+  3. Exam generation attached `passage_profile` after generation and never validated actual output length.
+  4. Quiz submit rejected an owning parent.
+  5. Import rewrote and removed legacy `hw-vocabulary-v1` entries.
+  6. Unknown question types were silently coerced to `detail`.
+- Fixes: `/api/prep/vocab` save/import contract, profile-band prompts and output validation, child/parent quiz ownership, legacy storage preserved, unknown type identity kept.
+- Re-review: BLOCKED with 2 findings (owning-parent insert still used the parent session client and failed RLS silently; a rejected import fetch aborted the loop).
+- Fixes on `ac49172`: verified-parent writes through the trusted server client with explicit insert failure; per-word transport error handling.
+- Final re-review: `CODE REVIEW: PASS` on `ac49172895bdf198d77fcd701e3b4602983b37b5`; 85 tests pass, `tsc --noEmit` clean, `worker-check` PASS. The branch was rebased onto current integration to restore commit provenance; content unchanged from the reviewed fixes.
