@@ -1,36 +1,31 @@
 # Tasks — add-quantitative-studio
 
-Tier 2 change. One write scope; implement in the change worktree, verify, then close with `tier2-verify`.
+Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not push, do not apply the migration to any database, do not touch production.
 
-## 1. Migration and schema
+- [ ] 1.1 T-01 Schema, deterministic engine, and grading branch
+  Depends on: none
+  Write scope: `supabase/migrations/074_quantitative_studio.sql`, `src/lib/supabase/types.ts`, `src/lib/prep/quantitative/**`, `tests/unit/prep-quantitative-templates.test.ts`, `tests/unit/prep-quantitative-completion.test.ts`
+  Entry: `src/lib/prep/quantitative/index.ts`
+  Verify with: `npx vitest run tests/unit/prep-quantitative-templates.test.ts tests/unit/prep-quantitative-completion.test.ts && npx tsc --noEmit`
+  Scenarios: SCEN-QS-01, SCEN-QS-02, SCEN-QS-03, SCEN-QS-04, SCEN-QS-05, SCEN-QS-06, SCEN-QS-07, SCEN-QS-11, SCEN-QS-12, SCEN-QS-13, SCEN-QS-22
 
-- [ ] 1.1 Create `supabase/migrations/074_quantitative_studio.sql`: `prep_quantitative_items` table with `UNIQUE(template_id, seed, domain, difficulty)`, RLS, published-only select policy, safe column grants, service-role-only writes.
-- [ ] 1.2 Extend `prep_item_attempts_domain_check` and `prep_mistakes_domain_check` to include `quantitative` (idempotent drop/add).
-- [ ] 1.3 Replace `complete_prep_session` with a quantitative grading branch reading `prep_quantitative_items`; keep existing branches, net-score rule, idempotency, and service-role-only execute.
-- [ ] 1.4 Extend `src/lib/supabase/types.ts` with the new table shape.
+- [ ] 2.1 T-02 Server routes and Daily Mix integration
+  Depends on: T-01
+  Write scope: `src/lib/prep/contracts.ts`, `src/lib/prep/session.ts`, `src/lib/prep/daily-mix.ts`, `src/app/api/prep/quantitative/route.ts`, `src/app/api/prep/sessions/complete/route.ts`, `src/app/api/prep/parent-insights/route.ts`, `tests/unit/prep-quantitative-route.test.ts`, `tests/unit/prep-daily-mix.test.ts`, `tests/unit/prep-session-checkin.test.ts`, `tests/unit/prep-parent-insights-route.test.ts`
+  Entry: `src/app/api/prep/quantitative/route.ts`
+  Verify with: `npx vitest run tests/unit/prep-quantitative-route.test.ts tests/unit/prep-daily-mix.test.ts tests/unit/prep-session-checkin.test.ts tests/unit/prep-parent-insights-route.test.ts`
+  Scenarios: SCEN-QS-08, SCEN-QS-09, SCEN-QS-10, SCEN-QS-14, SCEN-QS-15, SCEN-QS-16, SCEN-QS-20, SCEN-QS-21
 
-## 2. Deterministic engine
+- [ ] 3.1 T-03 Child drill UI and entry
+  Depends on: T-02
+  Write scope: `src/app/[locale]/(prep)/prep/quantitative/**`, `src/app/[locale]/(prep)/prep/page.tsx`, `src/components/prep/**`, `src/messages/zh.json`, `src/messages/en.json`, `tests/unit/prep-quantitative-ui.test.ts`
+  Entry: `src/app/[locale]/(prep)/prep/quantitative/page.tsx`
+  Verify with: `npx vitest run tests/unit/prep-quantitative-ui.test.ts`
+  Scenarios: SCEN-QS-17, SCEN-QS-18, SCEN-QS-19
 
-- [ ] 2.1 `src/lib/prep/quantitative/` registry with at least one template per domain (`arithmetic`, `algebra`, `geometry`, `data_probability`, `word_problem`) per difficulty (`ssat_middle`, `ssat_upper`).
-- [ ] 2.2 Seeded generation returns stem, four distinct options, computed answer, explanation, and trap types; numeric dedupe prevents a distractor equaling the answer.
-- [ ] 2.3 Typed errors for unknown template/domain/difficulty; no writes on failure.
-
-## 3. Server integration
-
-- [ ] 3.1 `POST /api/prep/quantitative`: `getUser()` verification, child/parent ownership, `prep_enabled` + `ssat` gate, service-role generation with conflict re-select, safe projection only.
-- [ ] 3.2 `src/lib/prep/contracts.ts` and `src/lib/prep/session.ts`: add `quantitative` to `PrepDomain` and payload validation.
-- [ ] 3.3 `src/lib/prep/daily-mix.ts`: quantitative candidates for `ssat` children; skip for `toefl`-only; due quantitative mistakes first.
-- [ ] 3.4 `src/app/api/prep/parent-insights/route.ts`: per-domain quantitative accuracy group.
-
-## 4. Child UI
-
-- [ ] 4.1 `/prep/quantitative` drill page and client component under `(prep)/prep/`.
-- [ ] 4.2 Per-item timer reset, Skip, Guessing Flag, post-submit explanation, no calculator, no predicted score.
-- [ ] 4.3 Entry from `/prep` when the `ssat` track is enabled.
-
-## 5. Verification
-
-- [ ] 5.1 Unit: templates, route, completion, daily mix, UI, parent insights.
-- [ ] 5.2 Gated integration (`TEST_DATABASE_URL`): RLS denial of answer columns and writes, idempotent generation, quantitative grading and replay.
-- [ ] 5.3 `npx tsc --noEmit`, `risk-scan`, full suite with the documented pre-existing failures unchanged.
-- [ ] 5.4 Record `UNVERIFIABLE` items honestly (approved Supabase/Postgres, browser E2E) and close with `tier2-verify`.
+- [ ] 4.1 T-04 Gated integration and contract close-out
+  Depends on: T-03
+  Write scope: `tests/integration/prep-rls.test.ts`, `tests/unit/prep-rls-policies.test.ts`, `openspec/changes/add-quantitative-studio/tasks.md`, `openspec/changes/add-quantitative-studio/run-log.md`
+  Entry: `tests/integration/prep-rls.test.ts`
+  Verify with: `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54329/postgres npx vitest run tests/integration/prep-rls.test.ts tests/unit/prep-rls-policies.test.ts`
+  Scenarios: SCEN-QS-05, SCEN-QS-07, SCEN-QS-11, SCEN-QS-13
