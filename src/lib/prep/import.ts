@@ -22,6 +22,7 @@ export const PREP_DOMAINS: readonly PrepDomain[] = [
   "verbal_analogy",
   "reading",
   "quantitative",
+  "listening",
 ];
 
 export function isPrepDomain(value: unknown): value is PrepDomain {

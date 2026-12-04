@@ -22,11 +22,13 @@ const core = readMigration("071_prep_studio_core_tables.sql");
 const profiles = readMigration("072_reading_exam_profiles.sql");
 const completion = readMigration("073_prep_session_completion.sql");
 const quantitative = readMigration("074_quantitative_studio.sql");
+const listening = readMigration("075_toefl_listening_lab.sql");
 const prepMigrations = [
   ["071", core],
   ["072", profiles],
   ["073", completion],
   ["074", quantitative],
+  ["075", listening],
 ] as const;
 
 const CHILD_OWNED_TABLES = ["prep_vocab_cards", "prep_sessions", "prep_item_attempts", "prep_mistakes"];
@@ -599,5 +601,117 @@ describe("Quantitative items are curriculum with protected keys (074)", () => {
 
   it("keeps the quantitative item table re-runnable and additive", () => {
     expect(nonIdempotentStatements(quantitative)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 075: listening curriculum and grading (SCEN-LIST-05, 06, 07, 13, 21)
+// ---------------------------------------------------------------------------
+
+describe("Listening curriculum protects transcripts and keys (075)", () => {
+  describe("prep_listening_lectures", () => {
+    const policies = parsePolicies(listening).filter(
+      (policy) => policy.table === "prep_listening_lectures"
+    );
+
+    it("enables RLS and exposes only published rows to authenticated callers", () => {
+      expect(listening).toContain(
+        "ALTER TABLE public.prep_listening_lectures ENABLE ROW LEVEL SECURITY;"
+      );
+      expect(policies.map((policy) => [policy.command, policy.name.split(" ")[0]])).toEqual([
+        ["SELECT", "Authenticated"],
+        ["ALL", "Service"],
+      ]);
+      const published = policies.find((policy) => policy.command === "SELECT");
+      expect(published?.using).toBe("status = 'published'");
+      expect(published?.guarded).toBe(true);
+      expect(unconditionalPolicies(listening)).toEqual([]);
+    });
+
+    it("grants safe columns only and never the transcript", () => {
+      const grants = grantsOn(listening, "TABLE public.prep_listening_lectures");
+      expect(grants).toEqual([
+        "REVOKE ALL ON TABLE public.prep_listening_lectures FROM PUBLIC, anon, authenticated;",
+        "GRANT SELECT (id, slug, title, topic, difficulty, duration_seconds, audio_url, status, created_at) ON TABLE public.prep_listening_lectures TO authenticated;",
+      ]);
+      const selectGrant = grants.find((line) => line.startsWith("GRANT SELECT")) ?? "";
+      expect(selectGrant).not.toContain("script");
+      expect(selectGrant).not.toContain("audio_path");
+      expect(selectGrant).not.toMatch(/^GRANT SELECT ON/);
+      expect(grants.some((line) => /^GRANT (INSERT|UPDATE|DELETE)/.test(line))).toBe(false);
+    });
+  });
+
+  describe("prep_listening_questions", () => {
+    const policies = parsePolicies(listening).filter(
+      (policy) => policy.table === "prep_listening_questions"
+    );
+
+    it("enables RLS and binds reads to published parent lectures", () => {
+      expect(listening).toContain(
+        "ALTER TABLE public.prep_listening_questions ENABLE ROW LEVEL SECURITY;"
+      );
+      expect(policies.map((policy) => [policy.command, policy.name.split(" ")[0]])).toEqual([
+        ["SELECT", "Authenticated"],
+        ["ALL", "Service"],
+      ]);
+      const published = policies.find((policy) => policy.command === "SELECT");
+      expect(published?.using).toBe(
+        normalize(
+          "lecture_id IN (SELECT id FROM public.prep_listening_lectures WHERE status = 'published')"
+        )
+      );
+      expect(published?.guarded).toBe(true);
+    });
+
+    it("grants safe columns only and never the answer key or explanation", () => {
+      const grants = grantsOn(listening, "TABLE public.prep_listening_questions");
+      expect(grants).toEqual([
+        "REVOKE ALL ON TABLE public.prep_listening_questions FROM PUBLIC, anon, authenticated;",
+        "GRANT SELECT (id, lecture_id, sequence, question_type, stem, options) ON TABLE public.prep_listening_questions TO authenticated;",
+      ]);
+      const selectGrant = grants.find((line) => line.startsWith("GRANT SELECT")) ?? "";
+      expect(selectGrant).not.toContain("correct_answer");
+      expect(selectGrant).not.toContain("explanation");
+      expect(selectGrant).not.toMatch(/^GRANT SELECT ON/);
+      expect(grants.some((line) => /^GRANT (INSERT|UPDATE|DELETE)/.test(line))).toBe(false);
+    });
+  });
+
+  it("keeps anon out of both listening tables", () => {
+    const anonGrants = [
+      ...stripSqlComments(listening).matchAll(/^GRANT .*\bTO\b.*\banon\b.*$/gm),
+    ].map((match) => match[0]);
+    expect(anonGrants).toEqual([]);
+  });
+
+  it("accepts the listening attempt and mistake domains", () => {
+    for (const table of ["prep_item_attempts", "prep_mistakes"]) {
+      expect(listening).toContain(
+        `ALTER TABLE public.${table}\n  DROP CONSTRAINT IF EXISTS ${table}_domain_check;`
+      );
+      expect(listening).toContain(
+        "CHECK (domain IN ('verbal_synonym', 'verbal_analogy', 'reading', 'quantitative', 'listening'));"
+      );
+    }
+  });
+
+  it("grades listening from the stored published question key (SCEN-LIST-13/21)", () => {
+    const { body, flags } = parseRoutine(listening, "complete_prep_session");
+    expect(flags).toBe("returns jsonb language plpgsql security definer set search_path = public");
+    expect(body).toContain("'reading', 'quantitative', 'listening'");
+    expect(body).toContain("FROM public.prep_listening_questions q");
+    expect(body).toContain("JOIN public.prep_listening_lectures l ON l.id = q.lecture_id");
+    expect(body).toContain("l.status = 'published'");
+    expect(body).toContain("q.correct_answer INTO v_key");
+    expect(body).toContain("q.explanation FROM public.prep_listening_questions");
+    expect(body).toContain("PREP_ITEM_NOT_FOUND");
+  });
+
+  it("seeds lectures and questions idempotently with fixed ids", () => {
+    expect(listening).toContain("ON CONFLICT DO NOTHING");
+    expect(listening).toContain("'0f000000-0000-4000-8000-000000000001'");
+    expect(listening).toContain("'0f000000-0000-4000-8000-000000000011'");
+    expect(nonIdempotentStatements(listening)).toEqual([]);
   });
 });

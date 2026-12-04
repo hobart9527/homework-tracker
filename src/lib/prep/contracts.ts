@@ -27,7 +27,8 @@ export type PrepDomain =
   | "verbal_synonym"
   | "verbal_analogy"
   | "reading"
-  | "quantitative";
+  | "quantitative"
+  | "listening";
 export type PrepActionState = "answered" | "skipped" | "flagged_guess";
 export type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease: number; reps: number; lapses: number; dueAt: string; lastReviewedAt: string | null };
 export type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };

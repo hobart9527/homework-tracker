@@ -2,7 +2,7 @@
 
 Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not push, do not apply the migration to any database, do not touch production. Real Azure calls are out of scope; tests mock the network.
 
-- [ ] 1.1 T-01 Schema, seed, and listening grading branch
+- [x] 1.1 T-01 Schema, seed, and listening grading branch
   - Depends on: none
   - Write scope: `supabase/migrations/075_toefl_listening_lab.sql`, `src/lib/supabase/types.ts`, `tests/unit/prep-listening-completion.test.ts`, `tests/unit/prep-rls-policies.test.ts`
   - Entry: `supabase/migrations/075_toefl_listening_lab.sql`

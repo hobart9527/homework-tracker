@@ -969,6 +969,89 @@ export type Database = {
           },
         ]
       }
+      prep_listening_lectures: {
+        Row: {
+          audio_path: string | null
+          audio_url: string | null
+          created_at: string
+          difficulty: string
+          duration_seconds: number
+          id: string
+          script: string
+          slug: string
+          status: string
+          title: string
+          topic: string
+        }
+        Insert: {
+          audio_path?: string | null
+          audio_url?: string | null
+          created_at?: string
+          difficulty?: string
+          duration_seconds: number
+          id?: string
+          script: string
+          slug: string
+          status?: string
+          title: string
+          topic: string
+        }
+        Update: {
+          audio_path?: string | null
+          audio_url?: string | null
+          created_at?: string
+          difficulty?: string
+          duration_seconds?: number
+          id?: string
+          script?: string
+          slug?: string
+          status?: string
+          title?: string
+          topic?: string
+        }
+        Relationships: []
+      }
+      prep_listening_questions: {
+        Row: {
+          correct_answer: string
+          explanation: string
+          id: string
+          lecture_id: string
+          options: Json
+          question_type: string
+          sequence: number
+          stem: string
+        }
+        Insert: {
+          correct_answer: string
+          explanation: string
+          id?: string
+          lecture_id: string
+          options: Json
+          question_type: string
+          sequence: number
+          stem: string
+        }
+        Update: {
+          correct_answer?: string
+          explanation?: string
+          id?: string
+          lecture_id?: string
+          options?: Json
+          question_type?: string
+          sequence?: number
+          stem?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prep_listening_questions_lecture_id_fkey"
+            columns: ["lecture_id"]
+            isOneToOne: false
+            referencedRelation: "prep_listening_lectures"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       prep_mistakes: {
         Row: {
           child_id: string
