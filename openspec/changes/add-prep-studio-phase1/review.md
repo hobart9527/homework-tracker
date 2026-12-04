@@ -92,3 +92,4 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Fix commit `9e0ef49` (`fix(prep): verify quiz submit identity with getUser`): verified `getUser()` gate before grading/ownership/service-role work; all ownership checks use the verified id; regression tests cover a tampered session cookie (401, zero service-role access, zero mistakes) and a verified self-submit. `risk-scan` clean.
 - Acceptance re-executed at `9e0ef49`: 92/92 rows PASS (`/tmp/prep-acceptance-final3.json`).
 - Approved Supabase/Postgres execution and real-browser E2E remain `UNVERIFIABLE`; PGlite gated run is supplemental (`37 passed | 1 skipped`, pre-existing `050` bootstrap DEGRADED).
+- Final delta re-review (`11b0794d`) at `090cde4`: `FINAL: PASS`. No remaining findings; the quiz-submit auth residual is closed and the docs commit changed only `review.md`.
