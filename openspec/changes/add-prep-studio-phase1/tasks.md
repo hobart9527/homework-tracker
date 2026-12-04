@@ -62,8 +62,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 - [ ] PREP-5: t4-prep-studio-child-ui — `(prep)` routes, ChildShell entry, drill/vault UI, honest check-in states
   - Depends on: PREP-2, PREP-3, PREP-4
-  - Write scope: src/app/[locale]/(prep)/, src/components/prep/, src/components/ui/ChildShell.tsx, src/app/[locale]/(child)/layout.tsx, src/app/[locale]/(child)/page.tsx, src/middleware.ts, src/messages/zh.json, src/messages/en.json, tests/unit/prep-child-ui.test.tsx, tests/unit/prep-child-entry.test.tsx
-  - Entry: src/app/[locale]/(prep)/page.tsx
+  - Write scope: src/app/[locale]/(prep)/, src/components/prep/, src/components/ui/ChildShell.tsx, src/app/[locale]/(child)/layout.tsx, src/app/[locale]/(child)/page.tsx, src/middleware.ts, src/messages/zh.json, src/messages/en.json, supabase/migrations/073_prep_session_completion.sql, src/lib/prep/contracts.ts, src/lib/prep/session.ts, tests/unit/prep-child-ui.test.tsx, tests/unit/prep-child-entry.test.tsx, tests/unit/prep-session-checkin.test.ts
+  - Entry: src/app/[locale]/(prep)/prep/page.tsx
   - Verify with: npx vitest run tests/unit/prep-child-ui.test.tsx tests/unit/prep-child-entry.test.tsx
   - Scenarios: SCEN-ACT-05, SCEN-ACT-06, SCEN-VERB-01, SCEN-VERB-02, SCEN-VERB-03, SCEN-VERB-12, SCEN-SESS-12
   - Est: L
