@@ -1694,12 +1694,13 @@ gated("Prep RLS database probes", () => {
   // Idempotency
   // ---------------------------------------------------------------------
 
-  it("071-077 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
+  it("071-078 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
     const before = await schemaFingerprint();
     // 15 Prep policies (3 per child-owned/verbal table), 2 on quantitative items,
     // 4 on the listening tables, 6 on the SSAT writing tables, 6 on the TOEFL
-    // writing tables, plus the 4 existing policies on children.
-    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(37);
+    // writing tables, 5 on the TOEFL speaking tables, plus the 4 existing
+    // policies on children.
+    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(42);
     expect(before.filter((line) => line.startsWith("function ")).length).toBe(6);
     expect(before.filter((line) => line.startsWith("trigger "))).toEqual([
       expect.stringContaining("trg_children_prep_config_parent_only"),
@@ -2423,7 +2424,8 @@ gated("Prep RLS database probes", () => {
     // The service role owns the grading write and audio preparation write.
     const graded = await withPrincipal("service", (_sql, probe) =>
       probe(
-        "UPDATE public.prep_toefl_speaking_submissions SET status = 'graded', rubric = $2::jsonb, " +
+        "UPDATE public.prep_toefl_speaking_submissions SET status = 'graded', " +
+          "transcript = 'Probe speaking transcript B1', rubric = $2::jsonb, " +
           "feedback = '{\"strengths\": [], \"improvements\": [], \"model_response\": \"model\"}'::jsonb, graded_at = now() " +
           "WHERE id = $1::uuid RETURNING status, rubric",
         [SPEAK_B1, JSON.stringify(SPEAK_RUBRIC)]

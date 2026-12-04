@@ -35,7 +35,7 @@
 
 - [x] 4.1 T-04 Build the speaking drill UI and parent group
   - Depends on: T-03
-  - Write scope: src/app/[locale]/(prep)/prep/toefl-speaking/page.tsx, src/components/prep/PrepToeflSpeakingDrill.tsx, src/components/prep/PrepHomeClient.tsx, src/components/parent/PrepInsightsPanel.tsx, src/components/parent/prepParentClient.ts, src/app/api/prep/parent-insights/route.ts, src/messages/en.json, src/messages/zh.json, tests/unit/prep-toefl-speaking-ui.test.ts, tests/unit/prep-parent-insights-speaking.test.ts, tests/unit/prep-parent-insights.test.tsx
+  - Write scope: src/app/[locale]/(prep)/prep/toefl-speaking/page.tsx, src/components/prep/PrepToeflSpeakingDrill.tsx, src/components/prep/PrepHomeClient.tsx, src/components/parent/PrepInsightsPanel.tsx, src/components/parent/prepParentClient.ts, src/app/api/prep/parent-insights/route.ts, src/messages/en.json, src/messages/zh.json, tests/unit/prep-toefl-speaking-ui.test.ts, tests/unit/prep-parent-insights-speaking.test.ts, tests/unit/prep-parent-insights.test.tsx, tests/unit/prep-parent-insights-writing.test.ts
   - Entry: `/prep/toefl-speaking` in the Prep shell
   - Verify with: npx vitest run tests/unit/prep-toefl-speaking-ui.test.ts tests/unit/prep-parent-insights-speaking.test.ts
   - Scenarios: SCEN-SPK-20, SCEN-SPK-21, SCEN-SPK-22, SCEN-SPK-23
