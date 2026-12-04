@@ -70,3 +70,13 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Re-review rounds: BLOCKED on invalid helper SQL, incomplete queue dispatch, live-read explanations; then BLOCKED on non-verbal execution (resolved by `PREP5-2`); then BLOCKED on missing weekend queue positions.
 - Final re-review: `CODE REVIEW: PASS` on `32c30ef`; 59 UI tests and 46 session/contract tests pass, `tsc --noEmit` clean, `worker-check` PASS.
 - Provider evidence: migration 073 creates/reapplies and the review helper executes on PGlite; replay after curriculum edit/delete is stable. Approved Supabase/Postgres integration remains `UNVERIFIABLE`; the gated run is `36 passed | 1 skipped` with the pre-existing `050` bootstrap DEGRADED. Answer keys and explanations are returned only after grading.
+
+## PREP-6
+
+- Independent review (anchasi `4ea55093-b8b9-47c5-b886-02becbd9ecb8`) on the initial branch: BLOCKED with 2 code findings and 1 contract finding.
+  1. E2E provisioning reused an existing child and cleanup deleted every `csv_import` mistake for that child, including pre-existing rows.
+  2. The WPM group was returned as `unavailable` without an authorizing contract amendment.
+  3. The parent insert referenced a nonexistent `nickname` column.
+- Contract amendment `PREP6-1` (committed at `0f2055a`): Phase 1 returns WPM explicitly unavailable (`reading_duration_not_recorded`) because no stored reading duration exists; reading accuracy is scoped to exam passages with unclassified rows reported; vocabulary mastery is `intervalDays >= 21` with a lower-bound history curve. This is recorded for CP-2 acceptance.
+- Fixes on `363095e`: E2E creates a dedicated child per run, aborts on a name collision, and deletes only records the run created (child/parent ids, seeded record ids, captured CSV mistake ids); `nickname` removed.
+- Final re-review: `CODE REVIEW: PASS` on `363095e63e1e0a16dc0817722bf92260156878a3`; 63 tests pass, `tsc --noEmit` clean, `worker-check` PASS, Playwright discovers 20 cases. Browser execution remains `UNVERIFIABLE` without `.env.local` and a dev server.
