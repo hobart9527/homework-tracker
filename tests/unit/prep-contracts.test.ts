@@ -11,13 +11,36 @@
  */
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = process.cwd();
 const contractsPath = resolve(root, "src/lib/prep/contracts.ts");
 const contractsSource = readFileSync(contractsPath, "utf8");
-const designSource = readFileSync(resolve(root, "openspec/changes/add-prep-studio-phase1/design.md"), "utf8");
+
+/**
+ * The frozen contract lives in the design of the change that last extended it.
+ * Changes move to `openspec/changes/archive/` when shipped, so search active
+ * changes first (newest contract), then archived changes newest-first.
+ */
+function latestDesignSource(): string {
+  const changesRoot = resolve(root, "openspec/changes");
+  const active = readdirSync(changesRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name !== "archive")
+    .map((entry) => resolve(changesRoot, entry.name, "design.md"));
+  const archived = readdirSync(resolve(changesRoot, "archive"))
+    .sort()
+    .reverse()
+    .map((name) => resolve(changesRoot, "archive", name, "design.md"));
+  for (const candidate of [...active, ...archived]) {
+    if (existsSync(candidate) && readFileSync(candidate, "utf8").includes("type PrepDomain =")) {
+      return readFileSync(candidate, "utf8");
+    }
+  }
+  throw new Error("no design.md carries the frozen TypeScript contract");
+}
+
+const designSource = latestDesignSource();
 
 /** Virtual files: compiled, never written to disk. */
 const probePath = resolve(root, "src/lib/prep/__contracts_probe__.ts");

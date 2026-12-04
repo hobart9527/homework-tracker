@@ -43,3 +43,15 @@ The Phase 1 rule is reused verbatim: `net = correct − 0.25 × incorrect`, Skip
 `supabase/migrations/074_quantitative_studio.sql`, additive and idempotent: create `prep_quantitative_items` with RLS, policies, column grants; drop/re-add the two domain CHECK constraints to include `quantitative`; replace `complete_prep_session` with the quantitative branch; keep service-role-only execute.
 
 Rollback: drop the new table, restore the two constraints without `quantitative`, and restore the 073 function body. No production apply in this change.
+
+## Frozen TypeScript contract (v2)
+
+Supersedes the Phase 1 frozen block: `PrepDomain` gains `quantitative`. Everything else is unchanged, so session payloads stay compatible.
+
+```ts
+type PrepDomain = "verbal_synonym" | "verbal_analogy" | "reading" | "quantitative";
+type PrepActionState = "answered" | "skipped" | "flagged_guess";
+type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease: number; reps: number; lapses: number; dueAt: string; lastReviewedAt: string | null };
+type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };
+type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number; items: Array<{ itemRefId: string; domain: PrepDomain; isCorrect: boolean; actionState: PrepActionState; explanation: string | null }> };
+```
