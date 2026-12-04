@@ -70,7 +70,7 @@ type Query = {
   table: string;
   mode: "select" | "insert" | "update";
   columns: string;
-  filters: Array<{ op: "eq" | "neq"; key: string; value: unknown }>;
+  filters: Array<{ op: "eq" | "neq" | "in"; key: string; value: unknown }>;
   orders: Array<{ key: string; ascending: boolean }>;
   patch: Row | null;
   inserted: Row | null;
@@ -121,6 +121,10 @@ class QueryMock {
     this.filters.push({ op: "neq", key, value });
     return this;
   }
+  in(key: string, value: unknown[]) {
+    this.filters.push({ op: "in", key, value });
+    return this;
+  }
   order(key: string, options: { ascending?: boolean } = {}) {
     this.orders.push({ key, ascending: options.ascending ?? true });
     return this;
@@ -149,11 +153,11 @@ class QueryMock {
   }
 
   private matches(row: Row): boolean {
-    return this.filters.every((filter) =>
-      filter.op === "eq"
-        ? row[filter.key] === filter.value
-        : row[filter.key] !== filter.value
-    );
+    return this.filters.every((filter) => {
+      if (filter.op === "eq") return row[filter.key] === filter.value;
+      if (filter.op === "neq") return row[filter.key] !== filter.value;
+      return (filter.value as unknown[]).includes(row[filter.key]);
+    });
   }
 
   private async resolve(): Promise<{ data: Row[] | null; error: null }> {
@@ -611,8 +615,10 @@ describe("POST /api/prep/toefl-writing/submit — retry lifecycle", () => {
     expect(firstBody.submission).toMatchObject({ status: "graded" });
     expect(secondBody.submission).toMatchObject({ status: "graded" });
     expect(secondBody.submission.rubric).toEqual(firstBody.submission.rubric);
-    // Exactly one conditional update matched; the loser read the stored row.
-    expect(session.writes).toBe(1);
+    // One claim wins and is the only provider call; the loser reads the
+    // stored row. The claim write plus the graded write are the only writes.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(session.writes).toBe(2);
     expect(
       (session.tables.prep_toefl_writing_submissions ?? []).filter(
         (row) => row.status === "graded"

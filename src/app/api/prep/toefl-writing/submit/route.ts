@@ -120,16 +120,49 @@ function submissionResponse(row: SubmissionRow) {
 async function finishGrading(
   service: ServiceClient,
   row: SubmissionRow,
-  prompt: PromptRow
+  prompt: PromptRow,
+  mode: "new" | "retry" = "new"
 ): Promise<Response> {
+  let target = row;
+
+  // SCEN-PTW-15: a retry claims the row before any provider call. The
+  // conditional UPDATE is the mutex: of two concurrent retries, only the
+  // claimant grades. The loser waits for the stored outcome and never calls
+  // the provider. A row already `grading` (an in-flight first attempt) is
+  // never graded a second time.
+  if (mode === "retry" && target.status === "grading") {
+    const settled = await readSettled(service, target.id, target.child_id);
+    if (settled.row) return submissionResponse(settled.row);
+    return NextResponse.json({ error: "Submission not found" }, { status: 404 });
+  }
+  if (mode === "retry" && target.status !== "graded") {
+    const { data: claimed, error: claimError } = await service
+      .from("prep_toefl_writing_submissions")
+      .update({ status: "grading", updated_at: new Date().toISOString() })
+      .eq("id", target.id)
+      .eq("child_id", target.child_id)
+      .in("status", ["grading_unavailable", "grading_failed"])
+      .select(SUBMISSION_ROW_COLUMNS)
+      .maybeSingle();
+    if (claimError) {
+      return NextResponse.json({ error: claimError.message }, { status: 500 });
+    }
+    if (!claimed) {
+      const settled = await readSettled(service, target.id, target.child_id);
+      if (settled.row) return submissionResponse(settled.row);
+      return NextResponse.json({ error: "Submission not found" }, { status: 404 });
+    }
+    target = claimed as SubmissionRow;
+  }
+
   let result: ToeflWritingGradeResult;
   try {
     result = await gradeToeflWriting({
       taskType: prompt.task_type,
       prompt: prompt.prompt,
       readingPassage: prompt.reading_passage,
-      essay: row.essay,
-      wordCount: row.word_count,
+      essay: target.essay,
+      wordCount: target.word_count,
     });
   } catch {
     result = { status: "grading_failed", reason: "provider_error" };
@@ -147,8 +180,8 @@ async function finishGrading(
         graded_at: now,
         updated_at: now,
       })
-      .eq("id", row.id)
-      .eq("child_id", row.child_id)
+      .eq("id", target.id)
+      .eq("child_id", target.child_id)
       .neq("status", "graded")
       .select(SUBMISSION_ROW_COLUMNS)
       .maybeSingle();
@@ -156,7 +189,7 @@ async function finishGrading(
     if (data) return submissionResponse(data as SubmissionRow);
 
     // Another attempt graded first: return its stored rubric, never overwrite.
-    const settled = await readSettled(service, row.id, row.child_id);
+    const settled = await readSettled(service, target.id, target.child_id);
     if (settled.row) return submissionResponse(settled.row);
     return NextResponse.json({ error: "Submission not found" }, { status: 404 });
   }
@@ -172,15 +205,15 @@ async function finishGrading(
       graded_at: null,
       updated_at: now,
     })
-    .eq("id", row.id)
-    .eq("child_id", row.child_id)
+    .eq("id", target.id)
+    .eq("child_id", target.child_id)
     .neq("status", "graded")
     .select(SUBMISSION_ROW_COLUMNS)
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (data) return submissionResponse(data as SubmissionRow);
 
-  const settled = await readSettled(service, row.id, row.child_id);
+  const settled = await readSettled(service, target.id, target.child_id);
   if (settled.row) return submissionResponse(settled.row);
   return NextResponse.json({ error: "Submission not found" }, { status: 404 });
 }
@@ -257,7 +290,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Prompt not found" }, { status: 404 });
     }
 
-    return finishGrading(service, existing.row, prompt as PromptRow);
+    return finishGrading(service, existing.row, prompt as PromptRow, "retry");
   }
 
   const promptId = body.promptId;
