@@ -494,7 +494,8 @@
         "reading": "阅读练习"
       },
       "backHome": "返回",
-      "unsupportedKind": "这类练习暂不支持，请从每日混练选择其他项目。",
+      "unsupportedKind": "这次混练里没有可以启动的练习：{kinds}暂不支持，请换一个项目再试。",
+      "partialLaunch": "开始后只练习语文题目；{kinds}暂不支持，不会进入本次练习。",
       "sectionLauncher": "启动周末专项"
     },
     "verbal": {

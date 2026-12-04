@@ -1,0 +1,150 @@
+"use client";
+
+import type { DailyMixItem, DailyMixKind } from "@/lib/prep/daily-mix";
+import type { PrepSessionMode } from "@/lib/prep/contracts";
+import type { DailyMixResponse, VerbalItem } from "./prepClient";
+
+/**
+ * Launcher → drill handoff. /prep assembles a session (mode, time budget, mix
+ * queue) and stores it in sessionStorage; the verbal drill reads it back and
+ * runs exactly what the launcher handed over: the plan's verbal items, both
+ * synonym and analogy, in plan order, inside the plan's budget.
+ */
+export const PLAN_STORAGE_KEY = "prep.session-plan.v1";
+
+/** The one mix kind the drill can run in this build. */
+const LAUNCHABLE_KIND: DailyMixKind = "verbal";
+
+const MIX_KINDS: readonly DailyMixKind[] = [
+  "vocab_review",
+  "mistake_redrill",
+  "verbal",
+  "reading",
+];
+
+export type PrepSessionPlan = {
+  mode: PrepSessionMode;
+  budgetMinutes: number;
+  items: DailyMixItem[];
+};
+
+/**
+ * The prefix of `items` that fits `budgetMinutes`, in order. This is the rule
+ * of the server assembler (assembleDailyMix in src/lib/prep/daily-mix.ts): an
+ * item starts while the running total is still under the budget, the single
+ * item that crosses the budget is kept so the drill can finish, and nothing is
+ * added after it. The same rule, so a mix the server already fitted is never
+ * cut a second time; a stored plan can be stale or edited, so it is applied
+ * again rather than trusted.
+ */
+export function fitToBudget(
+  items: DailyMixItem[],
+  budgetMinutes: number
+): DailyMixItem[] {
+  const fitted: DailyMixItem[] = [];
+  let minutes = 0;
+  for (const item of items) {
+    if (minutes >= budgetMinutes) break;
+    fitted.push(item);
+    minutes += item.estimatedMinutes;
+  }
+  return fitted;
+}
+
+export type LaunchDecision =
+  | { launchable: true; plan: PrepSessionPlan; unsupportedKinds: DailyMixKind[] }
+  | { launchable: false; unsupportedKinds: DailyMixKind[] };
+
+/**
+ * What a launcher does with an assembled mix: hand the drill the plan when at
+ * least one verbal item fits the budget, or report that nothing can start.
+ * `unsupportedKinds` names the other kinds inside the fitted session, so no
+ * part of the mix is dropped silently.
+ */
+export function decideLaunch(
+  sessionMix: DailyMixResponse | null,
+  mode: PrepSessionMode
+): LaunchDecision {
+  if (!sessionMix) return { launchable: false, unsupportedKinds: [] };
+  const items = fitToBudget(sessionMix.items, sessionMix.budgetMinutes);
+  const unsupportedKinds = [
+    ...new Set(
+      items.map((item) => item.kind).filter((kind) => kind !== LAUNCHABLE_KIND)
+    ),
+  ];
+  if (!items.some((item) => item.kind === LAUNCHABLE_KIND)) {
+    return { launchable: false, unsupportedKinds };
+  }
+  return {
+    launchable: true,
+    unsupportedKinds,
+    plan: { mode, budgetMinutes: sessionMix.budgetMinutes, items },
+  };
+}
+
+/**
+ * The drill queue. Without a plan it is the standalone listing. With a plan it
+ * is the plan's verbal items, in plan order, by item id and regardless of
+ * whether each is a synonym or an analogy; only items that fit the budget and
+ * are still listed are runnable. A plan that resolves to nothing yields an
+ * empty queue rather than a substitute listing.
+ */
+export function buildDrillQueue(
+  plan: PrepSessionPlan | null,
+  listed: VerbalItem[]
+): VerbalItem[] {
+  if (!plan) return listed;
+  const listedById = new Map(listed.map((item) => [item.id, item]));
+  const queue: VerbalItem[] = [];
+  for (const entry of fitToBudget(plan.items, plan.budgetMinutes)) {
+    if (entry.kind !== LAUNCHABLE_KIND) continue;
+    const item = listedById.get(entry.refId);
+    // First occurrence only: the server stores one attempt per item and session.
+    if (item && !queue.includes(item)) queue.push(item);
+  }
+  return queue;
+}
+
+function isQueueItem(value: unknown): value is DailyMixItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return (
+    MIX_KINDS.includes(item.kind as DailyMixKind) &&
+    typeof item.refId === "string" &&
+    typeof item.estimatedMinutes === "number" &&
+    Number.isFinite(item.estimatedMinutes)
+  );
+}
+
+/** The stored plan, or null when there is none or it is not shaped like one. */
+export function readPlan(): PrepSessionPlan | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PLAN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed.mode === "daily_mix" || parsed.mode === "section_block") &&
+      typeof parsed.budgetMinutes === "number" &&
+      Number.isFinite(parsed.budgetMinutes) &&
+      parsed.budgetMinutes > 0 &&
+      Array.isArray(parsed.items) &&
+      parsed.items.every(isQueueItem)
+    ) {
+      return parsed as unknown as PrepSessionPlan;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePlan(plan: PrepSessionPlan): void {
+  try {
+    window.sessionStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(plan));
+  } catch {
+    // sessionStorage unavailable: the drill falls back to a standalone run.
+  }
+}

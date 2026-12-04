@@ -40,8 +40,20 @@
 -- the session was already completed.
 -- items is the per-attempt review array built from stored attempts: each entry
 -- carries itemRefId, domain, isCorrect, actionState, and the graded item's
--- stored explanation (null when absent). A replay returns the same stored
--- array, because it is rebuilt from prep_item_attempts.
+-- stored explanation (null when absent) as copied when the attempt was graded.
+-- A replay returns the same array, because it is rebuilt from
+-- prep_item_attempts alone.
+--
+-- Review snapshot (PREP5-1)
+--   * prep_item_attempts.sequence is the answer's position in p_answers, so
+--     the review order is the submitted order. created_at cannot order the
+--     rows: it is now() and identical for every attempt of one transaction.
+--   * prep_item_attempts.explanation_snapshot is the graded item's stored
+--     explanation at grading time. The review array never reads the
+--     curriculum rows, so editing or deleting an item cannot change the
+--     feedback of a past session.
+--   * Attempts stored before these columns existed keep NULL in both: they
+--     sort first, by id, and replay with a null explanation.
 --
 -- Error protocol (SQLSTATE / message prefix)
 --   22023 PREP_INPUT_INVALID        malformed argument
@@ -51,7 +63,8 @@
 --   42501 PREP_SESSION_FORBIDDEN    session belongs to a different child
 --   40001 PREP_SRS_CONFLICT:<id>    stale srs_state revision
 --
--- Re-runnable: CREATE OR REPLACE; GRANT / REVOKE are idempotent.
+-- Re-runnable: CREATE OR REPLACE; ADD COLUMN IF NOT EXISTS; GRANT / REVOKE
+-- are idempotent.
 --
 -- The file also defines prep_session_review_items(uuid), the service-role
 -- helper that builds the per-attempt review array consumed as the result's
@@ -61,10 +74,17 @@
 -- Rollback (DO NOT EXECUTE; reference only):
 --   DROP FUNCTION IF EXISTS public.complete_prep_session(uuid, uuid, integer, jsonb, jsonb);
 --   DROP FUNCTION IF EXISTS public.prep_session_review_items(uuid);
+--   ALTER TABLE public.prep_item_attempts DROP COLUMN IF EXISTS explanation_snapshot;
+--   ALTER TABLE public.prep_item_attempts DROP COLUMN IF EXISTS sequence;
 
 BEGIN;
 
 SET LOCAL search_path = public;
+
+-- Review snapshot columns (PREP5-1). Additive and nullable: attempts written
+-- before this column pair existed keep NULL in both and still replay.
+ALTER TABLE public.prep_item_attempts ADD COLUMN IF NOT EXISTS sequence integer;
+ALTER TABLE public.prep_item_attempts ADD COLUMN IF NOT EXISTS explanation_snapshot text;
 
 CREATE OR REPLACE FUNCTION public.complete_prep_session(
   p_session_id uuid,
@@ -88,6 +108,8 @@ DECLARE
   v_key text;
   v_is_correct boolean;
   v_time_ms integer;
+  v_sequence integer;
+  v_explanation text;
   v_attempt integer;
   v_card_id uuid;
   v_expected numeric;
@@ -134,8 +156,12 @@ BEGIN
   IF v_session.completed_at IS NULL THEN
     v_completed_here := true;
 
-    -- 1) Grade every answer from the stored key and record the attempt.
-    FOR v_answer IN SELECT a FROM jsonb_array_elements(p_answers) AS a LOOP
+    -- 1) Grade every answer from the stored key and record the attempt. The
+    -- ordinality is the answer's position in p_answers; it is stored as the
+    -- attempt's review sequence (PREP5-1).
+    FOR v_answer, v_sequence IN
+      SELECT a, ord::integer FROM jsonb_array_elements(p_answers) WITH ORDINALITY AS t(a, ord)
+    LOOP
       IF jsonb_typeof(v_answer) <> 'object' THEN
         RAISE EXCEPTION 'PREP_INPUT_INVALID: every answer must be a JSON object' USING ERRCODE = '22023';
       END IF;
@@ -193,6 +219,15 @@ BEGIN
         RAISE EXCEPTION 'PREP_ITEM_NOT_FOUND:%', v_item_id USING ERRCODE = '22023';
       END IF;
 
+      -- Copy the graded item's stored explanation onto the attempt (PREP5-1).
+      -- The lookup above already proved the item is published and gradable, so
+      -- this reads the same row by primary key. The review array returns this
+      -- copy and never the curriculum row, which may later be edited or deleted.
+      v_explanation := CASE WHEN v_domain = 'reading' THEN
+        (SELECT q.explanation FROM public.reading_questions q WHERE q.id = v_item_id)
+        ELSE (SELECT i.explanation FROM public.prep_verbal_items i WHERE i.id = v_item_id)
+      END;
+
       -- Exact match on the stored key, as the reading quiz does today.
       -- A skip never carries an answer and is never correct.
       v_selected := v_answer ->> 'selectedAnswer';
@@ -209,12 +244,12 @@ BEGIN
 
       INSERT INTO public.prep_item_attempts (
         session_id, child_id, domain, item_ref_id, selected_answer,
-        is_correct, action_state, time_spent_ms
+        is_correct, action_state, time_spent_ms, sequence, explanation_snapshot
       )
       VALUES (
         p_session_id, p_child_id, v_domain, v_item_id,
         CASE WHEN v_action = 'skipped' THEN NULL ELSE v_selected END,
-        v_is_correct, v_action, v_time_ms
+        v_is_correct, v_action, v_time_ms, v_sequence, v_explanation
       )
       ON CONFLICT (session_id, domain, item_ref_id) DO NOTHING;
       GET DIAGNOSTICS v_attempt = ROW_COUNT;
@@ -316,9 +351,10 @@ BEGIN
 
   -- 5) Build the summary from stored attempts, so a replay returns the same
   -- numbers — and the same per-item explanations — as the call that completed
-  -- the session. Explanations come from the graded item's stored row
-  -- (reading_questions / prep_verbal_items), never from the client payload,
-  -- and only after grading (SCEN-VERB-12 / SCEN-SESS-12).
+  -- the session. Each explanation is the copy stored on the attempt when it
+  -- was graded; the curriculum row is not read here and nothing comes from the
+  -- client payload. Explanations leave only after grading
+  -- (SCEN-VERB-12 / SCEN-SESS-12).
   SELECT count(*),
          count(*) FILTER (WHERE a.is_correct),
          count(*) FILTER (WHERE a.action_state = 'skipped')
@@ -348,11 +384,15 @@ END;
 $$;
 
 -- The per-attempt review array of a completed session (PREP5-1): every stored
--- attempt with the graded item's stored explanation. Built from
--- prep_item_attempts, so a replay returns the same stored array; the
--- explanation text comes from the item rows (reading_questions /
--- prep_verbal_items), never from anything a client submitted, and the answer
--- keys never leave this function.
+-- attempt with the explanation copied onto it at grading time. Built from
+-- prep_item_attempts alone, so a replay returns the same array even after the
+-- curriculum row is edited or deleted. The explanation never comes from
+-- anything a client submitted, and the answer keys never leave the database.
+--
+-- Order is (sequence, id): the submitted answer position, then the attempt id
+-- as the tiebreaker. created_at is now() for every attempt of one transaction
+-- and cannot order them. An attempt stored before the sequence column existed
+-- keeps NULL, which sorts as 0: first, then by id.
 --
 -- Service-role only, like the completion routine: it exposes graded outcomes
 -- and explanations, which only the completion path may hand to a child.
@@ -365,24 +405,20 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT COALESCE(jsonb_agg(item ORDER BY item.seq), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(x.item ORDER BY x.sequence, x.id), '[]'::jsonb)
     FROM (
-      SELECT a.created_at AS seq,
+      SELECT COALESCE(a.sequence, 0) AS sequence,
+             a.id,
              jsonb_build_object(
                'itemRefId', a.item_ref_id,
                'domain', a.domain,
                'isCorrect', a.is_correct,
                'actionState', a.action_state,
-               'explanation', CASE
-                 WHEN a.domain = 'reading' THEN
-                   (SELECT rq.explanation FROM public.reading_questions rq WHERE rq.id = a.item_ref_id)
-                 ELSE
-                   (SELECT vi.explanation FROM public.prep_verbal_items vi WHERE vi.id = a.item_ref_id)
-               END
+               'explanation', a.explanation_snapshot
              ) AS item
         FROM public.prep_item_attempts a
        WHERE a.session_id = p_session_id
-    ) AS attempts_with_items;
+    ) AS x;
 $$;
 
 -- server-only:

@@ -19,68 +19,36 @@ import {
 } from "./prepClient";
 import type { PrepCheckinStatus } from "./PrepCheckinBanner";
 import PrepCheckinBanner from "./PrepCheckinBanner";
+import { buildDrillQueue, readPlan, type PrepSessionPlan } from "./sessionPlan";
 import { usePacingTimer } from "./usePacingTimer";
 
 type DrillMode = "synonym" | "analogy";
 
 type Phase = "loading" | "drill" | "feedback" | "error";
 
-export type PrepMixItemKind = "vocab_review" | "mistake_redrill" | "verbal" | "reading";
-
 /**
- * One item of the assembled mix (PREP-2 `GET /api/prep/daily-mix`). The drill
- * consumes verbal items from this queue; other kinds are surfaced explicitly
- * instead of silently substituted with synonym practice.
- */
-export type PrepMixQueueItem = {
-  kind: PrepMixItemKind;
-  refId: string;
-  estimatedMinutes: number;
-};
-
-export type PrepSessionPlan = {
-  mode: "daily_mix" | "section_block";
-  budgetMinutes: number;
-  items: PrepMixQueueItem[];
-};
-
-/**
- * /prep/verbal — Synonym Speed Drill and Analogy Bridge Trainer.
+ * /prep/verbal, /prep/analogy — Synonym Speed Drill and Analogy Bridge Trainer.
  *
  * Contracts used exactly as implemented by PREP-2/3:
- *   - GET  /api/prep/verbal?childId=…&itemType=synonym|analogy (published, household-scoped;
- *     the answer key and explanation never cross the client boundary)
+ *   - GET  /api/prep/verbal?childId=…[&itemType=synonym|analogy] (published,
+ *     household-scoped; the answer key and explanation never cross the client
+ *     boundary)
  *   - POST /api/prep/verbal { childId, itemRefId, bridgeType } (analogy bridge record)
  *   - GET  /api/reading/dictionary?word=…&lang=en (root/affix hint: morphology only, never the answer)
  *   - POST /api/prep/sessions/complete (server grading; the client submits answers,
  *     action states, and timing only — never claimed correctness)
  *
  * Session rows are created by the prep_start_session RPC (071, child-only).
- * When `plan` is given (launcher handoff), only that plan's verbal items are
- * drilled and the session starts in the plan's mode; without a plan the drill
- * behaves standalone.
+ *
+ * The queue comes from sessionPlan.ts. Launched from /prep, it is the plan's
+ * verbal items in plan order inside the plan's budget, so one run mixes
+ * synonyms and analogies and every item is drilled and graded as its own type.
+ * Standalone, it is the listing for this page's `mode`.
  */
-const PLAN_STORAGE_KEY = "prep.session-plan.v1";
 
-function readPlan(): PrepSessionPlan | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(PLAN_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as PrepSessionPlan;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      (parsed.mode === "daily_mix" || parsed.mode === "section_block") &&
-      typeof parsed.budgetMinutes === "number" &&
-      Array.isArray(parsed.items)
-    ) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+/** The answer domain 073 grades an item under: its stored item_type. */
+function domainOf(item: VerbalItem): "verbal_synonym" | "verbal_analogy" {
+  return item.item_type === "analogy" ? "verbal_analogy" : "verbal_synonym";
 }
 
 export default function PrepVerbalDrill({
@@ -115,6 +83,8 @@ export default function PrepVerbalDrill({
   const [submitting, setSubmitting] = useState(false);
 
   const item = items[current] ?? null;
+  // A mixed queue switches type per item: only an analogy is bridge-gated.
+  const isAnalogy = item?.item_type === "analogy";
   const drillActive = phase === "drill" && item != null;
 
   // Per-item pacing timer (SCEN-VERB-01): runs only while an item is live and
@@ -146,18 +116,17 @@ export default function PrepVerbalDrill({
         }
         setChildId(child.id);
 
-        // Launcher handoff: the plan can arrive as a prop or through
-        // sessionStorage (written by the /prep launcher). The plan's verbal
-        // items are the drill queue and the session starts in the plan's
-        // mode; standalone drills fall back to the itemType listing.
+        // Launched from /prep, the plan can arrive as a prop or through
+        // sessionStorage (written by the launcher). The queue is then the
+        // plan's verbal items in plan order — synonyms and analogies both —
+        // inside the plan's budget, so both item types are listed; the session
+        // starts in the plan's mode. Standalone, the drill lists its own type.
         const effectivePlan = plan ?? readPlan();
-        const planVerbalRefs = effectivePlan
-          ? effectivePlan.items.filter((entry) => entry.kind === "verbal").map((entry) => entry.refId)
-          : null;
-
-        const itemTypeQuery = encodeURIComponent(mode);
+        const itemTypeQuery = effectivePlan
+          ? ""
+          : `&itemType=${encodeURIComponent(mode)}`;
         const response = await fetch(
-          `/api/prep/verbal?childId=${encodeURIComponent(child.id)}&itemType=${itemTypeQuery}`
+          `/api/prep/verbal?childId=${encodeURIComponent(child.id)}${itemTypeQuery}`
         );
         if (!response.ok) {
           if (!cancelled) {
@@ -167,19 +136,16 @@ export default function PrepVerbalDrill({
           return;
         }
         const data = (await response.json()) as { items: VerbalItem[] };
-        let loaded = (data.items ?? []).filter(
+        const listed = (data.items ?? []).filter(
           (entry) => Array.isArray(entry.options) && entry.options.length > 0
         );
-        if (planVerbalRefs) {
-          const refSet = new Set(planVerbalRefs);
-          loaded = loaded.filter((entry) => refSet.has(entry.id));
-        }
+        const queue = buildDrillQueue(effectivePlan, listed);
         if (!cancelled) {
-          setItems(loaded);
+          setItems(queue);
           setPhase("drill");
         }
 
-        if (loaded.length > 0 && !cancelled) {
+        if (queue.length > 0 && !cancelled) {
           const tracks = Array.isArray(child.prep_tracks) ? child.prep_tracks : [];
           const track =
             tracks.length === 1 && (tracks[0] === "ssat" || tracks[0] === "toefl")
@@ -362,31 +328,41 @@ export default function PrepVerbalDrill({
     if (!item || selected == null) return;
     finishItem({
       itemRefId: item.id,
-      domain: mode === "synonym" ? "verbal_synonym" : "verbal_analogy",
+      domain: domainOf(item),
       selectedAnswer: selected,
       actionState: flagGuess ? "flagged_guess" : "answered",
       timeSpentMs: timer.elapsedMs,
     });
-  }, [flagGuess, finishItem, item, mode, selected, timer.elapsedMs]);
+  }, [flagGuess, finishItem, item, selected, timer.elapsedMs]);
 
   const handleSkip = useCallback(() => {
     if (!item) return;
     // Skip = 0: null answer, `skipped` action state (SCEN-VERB-05).
     finishItem({
       itemRefId: item.id,
-      domain: mode === "synonym" ? "verbal_synonym" : "verbal_analogy",
+      domain: domainOf(item),
       selectedAnswer: null,
       actionState: "skipped",
       timeSpentMs: timer.elapsedMs,
     });
-  }, [finishItem, item, mode, timer.elapsedMs]);
+  }, [finishItem, item, timer.elapsedMs]);
 
   // Analogy bridge gate: options stay disabled until the server has recorded
   // a bridge relationship for this item (SCEN-VERB-03). A selected-but-
   // unacknowledged choice does not unlock.
-  const bridgeGateOpen =
-    mode !== "analogy" ||
-    (item != null && bridgeRecordedIds.has(item.id));
+  const bridgeGateOpen = !isAnalogy || bridgeRecordedIds.has(item?.id ?? "");
+
+  // One heading for the whole queue; a queue that mixes both types uses the
+  // general verbal title.
+  const drillTitle = useMemo(() => {
+    const hasAnalogy = items.some((entry) => entry.item_type === "analogy");
+    const hasSynonym = items.some((entry) => entry.item_type !== "analogy");
+    return hasAnalogy && hasSynonym
+      ? t("prep.verbal.title")
+      : hasAnalogy
+        ? t("prep.verbal.analogyDrill")
+        : t("prep.verbal.synonymDrill");
+  }, [items, t]);
 
   const feedbackSummary = useMemo(() => {
     if (!completion) return null;
@@ -432,11 +408,7 @@ export default function PrepVerbalDrill({
     );
     return (
       <div className="px-4 py-6 max-w-2xl mx-auto space-y-5">
-        <h1 className="text-2xl font-bold text-forest-800">
-          {mode === "synonym"
-            ? t("prep.verbal.synonymDrill")
-            : t("prep.verbal.analogyDrill")}
-        </h1>
+        <h1 className="text-2xl font-bold text-forest-800">{drillTitle}</h1>
 
         <section className="bg-white rounded-2xl border border-ink-200 p-5 space-y-2">
           <p className="text-lg font-semibold text-forest-700" data-testid="feedback-accuracy">
@@ -540,11 +512,7 @@ export default function PrepVerbalDrill({
   return (
     <div className="px-4 py-6 max-w-2xl mx-auto space-y-5">
       <header className="flex items-center justify-between">
-        <h1 className="text-xl font-bold text-forest-800">
-          {mode === "synonym"
-            ? t("prep.verbal.synonymDrill")
-            : t("prep.verbal.analogyDrill")}
-        </h1>
+        <h1 className="text-xl font-bold text-forest-800">{drillTitle}</h1>
         <span
           className="text-sm font-semibold text-ink-600 tabular-nums"
           role="timer"
@@ -562,7 +530,7 @@ export default function PrepVerbalDrill({
       <section className="bg-white rounded-2xl border border-ink-200 p-5 space-y-4">
         <p className="text-lg font-medium text-ink-900">{item.stem}</p>
 
-        {mode === "analogy" && (
+        {isAnalogy && (
           <fieldset className="space-y-2">
             <legend className="text-sm font-semibold text-ink-700">
               {t("prep.verbal.bridgePrompt")}
@@ -682,7 +650,12 @@ export default function PrepVerbalDrill({
           {t("prep.verbal.submit")}
         </button>
       </div>
-      <p className="text-xs text-ink-400 text-center">
+      <p
+        className="text-xs text-ink-400 text-center"
+        data-testid="queue-position"
+        data-queue-length={items.length}
+        data-queue-position={current + 1}
+      >
         {t("prep.home.itemsInMix", { count: items.length })} · {current + 1}/
         {items.length}
       </p>

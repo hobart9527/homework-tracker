@@ -1,5 +1,9 @@
 import { createElement } from "react";
 import { render, screen, waitFor, act } from "@testing-library/react";
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Prep-specific translation dictionary (overrides the setup-file mock for
@@ -23,6 +27,9 @@ vi.mock("@/hooks/useTranslation", () => {
         "prep.home.kindLabel.mistake_redrill": "错题重练",
         "prep.home.kindLabel.verbal": "语文练习",
         "prep.home.kindLabel.reading": "阅读练习",
+        "prep.home.unsupportedKind": "这次混练里没有可以启动的练习：{kinds}暂不支持，请换一个项目再试。",
+        "prep.home.partialLaunch": "开始后只练习语文题目；{kinds}暂不支持，不会进入本次练习。",
+        "prep.verbal.title": "SSAT 语文练习",
         "prep.verbal.synonymDrill": "同义词速练",
         "prep.verbal.analogyDrill": "类比桥梁训练",
         "prep.verbal.timeLeft": "剩余时间：{seconds} 秒",
@@ -110,18 +117,24 @@ vi.mock("@/lib/supabase/client", () => ({
   createClient: createClientMock,
 }));
 
-import PrepVerbalDrill, {
-  type PrepSessionPlan,
-} from "@/components/prep/PrepVerbalDrill";
+import PrepVerbalDrill from "@/components/prep/PrepVerbalDrill";
 import PrepVaultClient from "@/components/prep/PrepVaultClient";
 import PrepHomeClient from "@/components/prep/PrepHomeClient";
 import PrepCheckinBanner from "@/components/prep/PrepCheckinBanner";
+import {
+  PLAN_STORAGE_KEY,
+  buildDrillQueue,
+  decideLaunch,
+  fitToBudget,
+  readPlan,
+} from "@/components/prep/sessionPlan";
 import {
   PACING_MAX_SECONDS,
   PACING_MIN_SECONDS,
 } from "@/components/prep/usePacingTimer";
 import { resolveCheckinStatus } from "@/components/prep/prepClient";
 import {
+  assembleDailyMix,
   isCandidateEligible,
   type DailyMixCandidate,
 } from "@/lib/prep/daily-mix";
@@ -165,6 +178,11 @@ const ANALOGY_ITEM = {
   status: "published",
   parent_id: null,
 };
+
+/** More published synonyms, so a queue can hold several distinct items. */
+function synonymItem(tail: string, stem: string) {
+  return { ...SYNONYM_ITEM, id: `0b7fd340-${tail}`, stem };
+}
 
 const MIX_ITEMS = [
   { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1 },
@@ -291,7 +309,26 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  // A plan left by a launcher test must not reach the next drill.
+  window.sessionStorage.removeItem(PLAN_STORAGE_KEY);
 });
+
+/**
+ * Renders /prep under the router context that next/link reads in the app.
+ * A launch that navigates asks that router to push its target; a cancelled
+ * click never reaches it.
+ */
+function renderHome() {
+  const router = { push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), refresh: vi.fn(), back: vi.fn(), forward: vi.fn() };
+  const view = render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router as unknown as AppRouterInstance },
+      createElement(PrepHomeClient)
+    )
+  );
+  return { router, ...view };
+}
 
 // ---------------------------------------------------------------------------
 // /prep home — mix rendering, mode, budget
@@ -1030,12 +1067,14 @@ describe("Route layout (finding 1)", () => {
 
 describe("Timer reset between items (finding 2)", () => {
   function stubTwoItemDrill() {
+    // Standalone synonym listing, as the route returns it for itemType=synonym.
+    const SECOND_SYNONYM = synonymItem("3333-4333-8333-333333333333", "vivid");
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) =>
         Promise.resolve(
           url.includes("/api/prep/verbal")
-            ? jsonResponse({ items: [SYNONYM_ITEM, ANALOGY_ITEM] })
+            ? jsonResponse({ items: [SYNONYM_ITEM, SECOND_SYNONYM] })
             : url.includes("/api/prep/sessions/complete")
               ? jsonResponse(COMPLETION_BASE)
               : jsonResponse({}, 404)
@@ -1246,9 +1285,68 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
     expect(screen.queryByTestId("weekend-launch")).not.toBeInTheDocument();
   });
 
-  it("launching a mix without verbal items surfaces the unsupported kind instead of opening a drill", async () => {
-    const readingOnlyMix = {
+  it.each([
+    ["reading-only", [{ kind: "reading", refId: "q-1", estimatedMinutes: 5 }], ["阅读练习"]],
+    [
+      "vocabulary and mistake re-drill only",
+      [
+        { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1 },
+        { kind: "mistake_redrill", refId: "m-1", estimatedMinutes: 2 },
+      ],
+      ["词汇复习", "错题重练"],
+    ],
+    [
+      "a kind the drill does not know",
+      [{ kind: "quantitative", refId: "q-9", estimatedMinutes: 5 }],
+      ["prep.home.kindLabel.quantitative"],
+    ],
+    ["nothing at all", [], []],
+  ])(
+    "a %s mix does not navigate: the click is cancelled and the gap is named",
+    async (_label, items, namedKinds) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) =>
+          Promise.resolve(
+            url.includes("/api/prep/daily-mix")
+              ? jsonResponse({ ...MIX_RESPONSE, items })
+              : jsonResponse({}, 404)
+          )
+        )
+      );
+
+      const { router } = renderHome();
+      await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+      const launch = screen.getByTestId("daily-mix-launch");
+      expect(launch.getAttribute("data-launchable")).toBe("false");
+      expect(launch.getAttribute("aria-disabled")).toBe("true");
+
+      // The unsupported state is explicit before any click: it names every
+      // kind that cannot start. An empty mix already says so itself.
+      for (const kind of namedKinds) {
+        expect(screen.getByRole("alert").textContent ?? "").toContain(kind);
+      }
+      if (namedKinds.length === 0) {
+        expect(
+          screen.getByText("今天没有待练习的内容，随时可以开始下一次练习。")
+        ).toBeInTheDocument();
+      }
+
+      act(() => {
+        launch.click();
+      });
+
+      // The click is default-prevented, so next/link never asks its router.
+      expect(router.push).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem(PLAN_STORAGE_KEY)).toBeNull();
+    }
+  );
+
+  it("the weekend launcher is cancelled the same way", async () => {
+    const readingOnly = {
       ...MIX_RESPONSE,
+      mode: "section_block",
+      budgetMinutes: 45,
       items: [{ kind: "reading", refId: "q-1", estimatedMinutes: 5 }],
     };
     vi.stubGlobal(
@@ -1256,30 +1354,59 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
       vi.fn((url: string) =>
         Promise.resolve(
           url.includes("/api/prep/daily-mix")
-            ? jsonResponse(readingOnlyMix)
+            ? jsonResponse(readingOnly)
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+    createClientMock.mockImplementation(() =>
+      makeSupabaseClient({ id: "child-1", prep_enabled: true, prep_tracks: ["ssat"], prep_weekend_minutes: 45 })
+    );
+
+    const { router } = renderHome();
+    await waitFor(() => expect(screen.getByTestId("weekend-launch")).toBeInTheDocument());
+    expect(screen.getByTestId("weekend-launch").getAttribute("data-launchable")).toBe("false");
+
+    act(() => {
+      screen.getByTestId("weekend-launch").click();
+    });
+
+    expect(router.push).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PLAN_STORAGE_KEY)).toBeNull();
+  });
+
+  it("a verbal item that sits past the budget cannot start either", async () => {
+    // Budget 3: the reading item crosses it, so the verbal item after it is
+    // outside the session and the launch has nothing to run.
+    const mix = {
+      ...MIX_RESPONSE,
+      budgetMinutes: 3,
+      items: [
+        { kind: "reading", refId: "q-1", estimatedMinutes: 5 },
+        { kind: "verbal", refId: SYNONYM_ITEM.id, estimatedMinutes: 1 },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse(mix)
             : jsonResponse({}, 404)
         )
       )
     );
 
-    render(createElement(PrepHomeClient));
+    const { router } = renderHome();
     await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
 
+    expect(screen.getByRole("alert").textContent ?? "").toContain("阅读练习");
     act(() => {
-      (screen.getByTestId("daily-mix-launch") as HTMLAnchorElement).click();
+      screen.getByTestId("daily-mix-launch").click();
     });
 
-    // The launcher does not hand a plan to the drill; it names the gap. The
-    // mock dictionary may not carry the new key, so accept either the
-    // translated string or the raw key.
-    await waitFor(() => {
-      const alert = screen.getByRole("alert");
-      expect(
-        alert.textContent?.includes("这类练习暂不支持") ||
-          alert.textContent?.includes("prep.home.unsupportedKind")
-      ).toBe(true);
-    });
-    expect(window.sessionStorage.getItem("prep.session-plan.v1")).toBeNull();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PLAN_STORAGE_KEY)).toBeNull();
   });
 
   it("launching the daily mix writes the plan: queue, mode, and budget for the drill", async () => {
@@ -1294,28 +1421,55 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
       )
     );
 
+    const { router } = renderHome();
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    // Control for the cancelled-click assertions: a launchable link is left
+    // alone, and next/link then pushes its target.
+    expect(screen.getByTestId("daily-mix-launch").getAttribute("data-launchable")).toBe("true");
+    act(() => {
+      screen.getByTestId("daily-mix-launch").click();
+    });
+
+    expect(router.push).toHaveBeenCalledWith("/prep/verbal", { scroll: true });
+    expect(readPlan()).toEqual({ mode: "daily_mix", budgetMinutes: 30, items: MIX_ITEMS });
+  });
+
+  it("a mix that starts with only its verbal items names the kinds left out", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse(MIX_RESPONSE)
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
     render(createElement(PrepHomeClient));
     await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+
+    // The note is not an error and it is complete: both other kinds are named.
+    const notice = screen.getByTestId("launch-partial");
+    expect(notice.textContent).toContain("词汇复习");
+    expect(notice.textContent).toContain("错题重练");
+    expect(notice.textContent).not.toContain("阅读练习");
+    expect(screen.queryByRole("alert")).toBeNull();
 
     act(() => {
       (screen.getByTestId("daily-mix-launch") as HTMLAnchorElement).click();
     });
-
-    const raw = window.sessionStorage.getItem("prep.session-plan.v1");
-    expect(raw).not.toBeNull();
-    const plan = JSON.parse(String(raw)) as PrepSessionPlan;
-    expect(plan.mode).toBe("daily_mix");
-    expect(plan.budgetMinutes).toBe(30);
-    expect(plan.items).toEqual(MIX_ITEMS);
+    expect(readPlan()?.items).toEqual(MIX_ITEMS);
   });
 
   it("the drill consumes exactly the plan's verbal items and starts a section_block session", async () => {
     const planItems = [
-      { kind: "verbal" as const, refId: "0b7fd340-1111-4111-8111-111111111111", estimatedMinutes: 3 },
+      { kind: "verbal" as const, refId: SYNONYM_ITEM.id, estimatedMinutes: 3 },
       { kind: "verbal" as const, refId: "unpublished-item", estimatedMinutes: 3 },
     ];
     window.sessionStorage.setItem(
-      "prep.session-plan.v1",
+      PLAN_STORAGE_KEY,
       JSON.stringify({ mode: "section_block", budgetMinutes: 45, items: planItems })
     );
     // The listing includes an extra synonym item that is NOT in the plan: the
@@ -1362,7 +1516,293 @@ describe("Launcher hands the mix to the drill (finding 4)", () => {
       );
       expect(called).toBe(true);
     });
-    window.sessionStorage.removeItem("prep.session-plan.v1");
+  });
+
+  it("a launched mix with both verbal types runs them in plan order on the default synonym path", async () => {
+    const mixedMix = {
+      ...MIX_RESPONSE,
+      totalMinutes: 2,
+      items: [
+        { kind: "verbal", refId: SYNONYM_ITEM.id, estimatedMinutes: 1 },
+        { kind: "verbal", refId: ANALOGY_ITEM.id, estimatedMinutes: 1 },
+      ],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("/api/prep/daily-mix")) {
+        return Promise.resolve(jsonResponse(mixedMix));
+      }
+      if (url.includes("/api/prep/verbal") && init?.method === "POST") {
+        return Promise.resolve(
+          jsonResponse({ recorded: { itemRefId: ANALOGY_ITEM.id, bridgeType: "cause-effect" } })
+        );
+      }
+      if (url.includes("/api/prep/verbal")) {
+        // Both item types, listed in an order that differs from the plan.
+        return Promise.resolve(jsonResponse({ items: [ANALOGY_ITEM, SYNONYM_ITEM] }));
+      }
+      if (url.includes("/api/prep/sessions/complete")) {
+        return Promise.resolve(jsonResponse(COMPLETION_BASE));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Launch from /prep, then open the link's target: the default synonym path.
+    const home = renderHome();
+    await waitFor(() => expect(screen.getByTestId("daily-mix-launch")).toBeInTheDocument());
+    act(() => {
+      (screen.getByTestId("daily-mix-launch") as HTMLAnchorElement).click();
+    });
+    home.unmount();
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+
+    // Item 1 is the synonym, as planned, not the analogy the listing put first.
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+    expect(screen.getByText("lucid")).toBeInTheDocument();
+    expect(screen.getByTestId("queue-position").getAttribute("data-queue-length")).toBe("2");
+    expect(screen.queryByTestId("bridge-gate-message")).not.toBeInTheDocument();
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    // Item 2 is the analogy, kept in the queue and still bridge-gated here.
+    await waitFor(() => expect(screen.getByText("parched is to drought")).toBeInTheDocument());
+    expect(screen.getByTestId("bridge-gate-message")).toBeInTheDocument();
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).toBeDisabled();
+    }
+    act(() => {
+      (screen.getByTestId("bridge-cause-effect") as HTMLButtonElement).click();
+    });
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option")[0]).not.toBeDisabled()
+    );
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("feedback-accuracy")).toBeInTheDocument()
+    );
+    // Both items reach grading, in plan order, each under its own domain.
+    const completionCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const answers = JSON.parse(String((completionCall[1] as RequestInit).body)).answers;
+    expect(answers.map((answer: { itemRefId: string; domain: string }) => [answer.itemRefId, answer.domain])).toEqual([
+      [SYNONYM_ITEM.id, "verbal_synonym"],
+      [ANALOGY_ITEM.id, "verbal_analogy"],
+    ]);
+    // The bridge of the analogy was recorded on its own item.
+    const bridgeCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/verbal") && call[1]?.method === "POST"
+    )!;
+    expect(JSON.parse(String((bridgeCall[1] as RequestInit).body))).toEqual({
+      childId: "child-1",
+      itemRefId: ANALOGY_ITEM.id,
+      bridgeType: "cause-effect",
+    });
+    // A plan-driven queue lists both item types: no itemType filter.
+    const listingUrl = String(
+      fetchMock.mock.calls.find((call) => String(call[0]).includes("/api/prep/verbal?"))![0]
+    );
+    expect(listingUrl).toContain("childId=child-1");
+    expect(listingUrl).not.toContain("itemType=");
+    // The plan's mode is consumed by the session row.
+    const rpcCalls = createClientMock.mock.results.flatMap((result) => result.value?.rpc?.mock.calls ?? []);
+    expect(rpcCalls).toContainEqual([
+      "prep_start_session",
+      { p_child_id: "child-1", p_session_mode: "daily_mix", p_prep_track: "ssat" },
+    ]);
+  });
+
+  it("the plan's budget bounds the drill queue", async () => {
+    const items = [
+      SYNONYM_ITEM,
+      synonymItem("3333-4333-8333-333333333333", "vivid"),
+      synonymItem("4444-4444-8444-444444444444", "gentle"),
+      synonymItem("5555-4555-8555-555555555555", "serene"),
+    ];
+    // 4 x 10 minutes inside a 25 minute budget: the third item crosses the
+    // budget and is kept, as the server assembler does; the fourth is out.
+    window.sessionStorage.setItem(
+      PLAN_STORAGE_KEY,
+      JSON.stringify({
+        mode: "daily_mix",
+        budgetMinutes: 25,
+        items: items.map((entry) => ({ kind: "verbal", refId: entry.id, estimatedMinutes: 10 })),
+      })
+    );
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        url.includes("/api/prep/verbal")
+          ? jsonResponse({ items })
+          : url.includes("/api/prep/sessions/complete")
+            ? jsonResponse(COMPLETION_BASE)
+            : jsonResponse({}, 404)
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    const position = await screen.findByTestId("queue-position");
+    expect(position.getAttribute("data-queue-length")).toBe("3");
+    expect(position.getAttribute("data-queue-position")).toBe("1");
+    expect(screen.queryByText("serene")).not.toBeInTheDocument();
+
+    // Run the bounded queue to its end: exactly three answers are graded.
+    for (const stem of ["lucid", "vivid", "gentle"]) {
+      await waitFor(() => expect(screen.getByText(stem)).toBeInTheDocument());
+      act(() => {
+        (screen.getByTestId("skip-button") as HTMLButtonElement).click();
+      });
+    }
+    await waitFor(() =>
+      expect(screen.getByTestId("feedback-accuracy")).toBeInTheDocument()
+    );
+    const completionCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const answers = JSON.parse(String((completionCall[1] as RequestInit).body)).answers;
+    expect(answers).toHaveLength(3);
+    expect(answers.map((answer: { itemRefId: string }) => answer.itemRefId)).toEqual(
+      items.slice(0, 3).map((entry) => entry.id)
+    );
+  });
+
+  it("a plan whose verbal items are no longer listed shows the empty state, not a substitute listing", async () => {
+    window.sessionStorage.setItem(
+      PLAN_STORAGE_KEY,
+      JSON.stringify({
+        mode: "daily_mix",
+        budgetMinutes: 30,
+        items: [{ kind: "verbal", refId: "withdrawn-item", estimatedMinutes: 1 }],
+      })
+    );
+    // The standalone listing still has an item; it must not stand in.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+
+    expect(await screen.findByText("暂时没有可练习的题目。")).toBeInTheDocument();
+    expect(screen.queryByTestId("answer-option")).not.toBeInTheDocument();
+    const rpcCalls = createClientMock.mock.results.flatMap((result) => result.value?.rpc?.mock.calls ?? []);
+    expect(rpcCalls).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Launcher → drill handoff rules (sessionPlan)
+// ---------------------------------------------------------------------------
+
+describe("Plan queue (sessionPlan)", () => {
+  const entry = (refId: string, minutes: number, kind = "verbal") => ({
+    kind,
+    refId,
+    estimatedMinutes: minutes,
+  });
+
+  it("fits the budget exactly like the server assembler", () => {
+    const lists = [
+      [entry("a", 2), entry("b", 2), entry("c", 2), entry("d", 2)],
+      [entry("a", 1), entry("b", 5), entry("c", 1), entry("d", 12), entry("e", 3)],
+      [entry("a", 30)],
+      [],
+    ];
+    for (const items of lists) {
+      for (let budget = 1; budget <= 40; budget += 1) {
+        const server = assembleDailyMix({
+          budgetMinutes: budget,
+          dueVocab: [],
+          dueMistakes: [],
+          candidates: items.map((item) => ({ ...item, kind: "verbal" as const })),
+          tracks: [],
+          householdParentId: null,
+        });
+        expect(fitToBudget(items, budget), `${JSON.stringify(items)} @ ${budget}`).toEqual(server.items);
+      }
+    }
+  });
+
+  it("buildDrillQueue keeps plan order across both verbal types and drops what is off-plan or unlisted", () => {
+    const third = synonymItem("3333-4333-8333-333333333333", "vivid");
+    const listed = [ANALOGY_ITEM, third, SYNONYM_ITEM];
+    const plan = {
+      mode: "daily_mix" as const,
+      budgetMinutes: 30,
+      items: [
+        entry("card-1", 1, "vocab_review"),
+        entry(SYNONYM_ITEM.id, 1),
+        entry("q-1", 5, "reading"),
+        entry(ANALOGY_ITEM.id, 1),
+        entry("unlisted", 1),
+        // A repeat and an off-plan item never enter twice.
+        entry(SYNONYM_ITEM.id, 1),
+      ],
+    };
+
+    expect(buildDrillQueue(plan, listed).map((item) => item.id)).toEqual([
+      SYNONYM_ITEM.id,
+      ANALOGY_ITEM.id,
+    ]);
+    // Standalone: the listing is the queue.
+    expect(buildDrillQueue(null, listed)).toEqual(listed);
+  });
+
+  it("decideLaunch hands over the fitted queue and names what cannot start", () => {
+    const items = [entry("card-1", 1, "vocab_review"), entry("a", 1), entry("q-1", 5, "reading")];
+    expect(decideLaunch({ ...MIX_RESPONSE, items }, "daily_mix")).toEqual({
+      launchable: true,
+      unsupportedKinds: ["vocab_review", "reading"],
+      plan: { mode: "daily_mix", budgetMinutes: 30, items },
+    });
+    expect(decideLaunch({ ...MIX_RESPONSE, items: [entry("q-1", 5, "reading")] }, "section_block")).toEqual({
+      launchable: false,
+      unsupportedKinds: ["reading"],
+    });
+    expect(decideLaunch({ ...MIX_RESPONSE, items: [] }, "section_block")).toEqual({
+      launchable: false,
+      unsupportedKinds: [],
+    });
+    expect(decideLaunch(null, "daily_mix")).toEqual({ launchable: false, unsupportedKinds: [] });
+  });
+
+  it("readPlan accepts only a well-shaped plan", () => {
+    expect(readPlan()).toBeNull();
+
+    const plan = { mode: "daily_mix", budgetMinutes: 30, items: [entry("a", 1)] };
+    window.sessionStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(plan));
+    expect(readPlan()).toEqual(plan);
+
+    for (const stored of [
+      "{not json",
+      JSON.stringify({ mode: "tournament", budgetMinutes: 30, items: [] }),
+      JSON.stringify({ mode: "daily_mix", items: [entry("a", 1)] }),
+      JSON.stringify({ mode: "daily_mix", budgetMinutes: 0, items: [entry("a", 1)] }),
+      JSON.stringify({ mode: "daily_mix", budgetMinutes: 30, items: [null] }),
+      JSON.stringify({ mode: "daily_mix", budgetMinutes: 30, items: [{ kind: "verbal", refId: "a" }] }),
+      JSON.stringify({ mode: "daily_mix", budgetMinutes: 30, items: [{ ...entry("a", 1), estimatedMinutes: "1" }] }),
+    ]) {
+      window.sessionStorage.setItem(PLAN_STORAGE_KEY, stored);
+      expect(readPlan(), stored).toBeNull();
+    }
   });
 });
 

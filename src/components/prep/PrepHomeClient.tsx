@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import { useTranslation } from "@/hooks/useTranslation";
 import { createClient } from "@/lib/supabase/client";
 import type { DailyMixResponse } from "./prepClient";
-import type { PrepSessionPlan } from "./PrepVerbalDrill";
+import { decideLaunch, writePlan, type LaunchDecision } from "./sessionPlan";
 
 /**
  * /prep — today's Adaptive Daily Mix launcher. Reads
@@ -15,21 +15,12 @@ import type { PrepSessionPlan } from "./PrepVerbalDrill";
  * mix items, the time budget, and the mode. No predicted/scaled exam score
  * anywhere (SCEN-SESS-12).
  *
- * Launching hands the assembled session to the drill: the mix queue, mode,
- * and budget travel in sessionStorage and the drill consumes exactly the
- * plan's items (finding 4). Weekend Section Block requests the weekend mix
- * with `day=weekend` and starts the session as `section_block`.
+ * Launching hands the assembled session to the drill: the queue, mode, and
+ * budget travel in sessionStorage and the drill consumes exactly the plan.
+ * Weekend Section Block requests the weekend mix with `day=weekend` and starts
+ * the session as `section_block`. A mix with no verbal item cannot start a
+ * drill: the launcher says so and the click does not navigate.
  */
-const PLAN_STORAGE_KEY = "prep.session-plan.v1";
-
-function writePlan(plan: PrepSessionPlan) {
-  try {
-    window.sessionStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(plan));
-  } catch {
-    // sessionStorage unavailable: the drill falls back to a standalone run.
-  }
-}
-
 export default function PrepHomeClient() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -39,7 +30,6 @@ export default function PrepHomeClient() {
   const [mix, setMix] = useState<DailyMixResponse | null>(null);
   const [weekendMix, setWeekendMix] = useState<DailyMixResponse | null>(null);
   const [weekendMinutes, setWeekendMinutes] = useState<number | null>(null);
-  const [unsupportedKind, setUnsupportedKind] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,28 +97,20 @@ export default function PrepHomeClient() {
   }, [locale, router, t]);
 
   const hasWeekendBlock = weekendMinutes != null;
+  const mixLaunch = decideLaunch(mix, "daily_mix");
+  const weekendLaunch = decideLaunch(weekendMix, "section_block");
 
-  // Launches the plan: hands the queue/mode/budget to the drill. Verbal items
-  // route to the synonym/analogy drills; other kinds are surfaced explicitly
-  // rather than silently substituted with synonym practice (finding 4).
-  const launchPlan = useCallback(
-    (sessionMix: DailyMixResponse | null, planMode: "daily_mix" | "section_block") => {
-      if (!sessionMix) return;
-      const firstVerbal = sessionMix.items.find((item) => item.kind === "verbal");
-      if (!firstVerbal) {
-        // No verbal item in this mix: name the unsupported kind instead of
-        // opening an unrelated drill.
-        setUnsupportedKind(sessionMix.items[0]?.kind ?? null);
+  // Launching stores the plan for the drill. When nothing in the mix can
+  // start, the click is cancelled so the link cannot navigate; the notice
+  // under the mix already names the kinds that are not supported.
+  const onLaunch = (decision: LaunchDecision) =>
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (decision.launchable) {
+        writePlan(decision.plan);
         return;
       }
-      writePlan({
-        mode: planMode,
-        budgetMinutes: sessionMix.budgetMinutes,
-        items: sessionMix.items,
-      });
-    },
-    []
-  );
+      event.preventDefault();
+    };
 
   return (
     <div className="px-4 py-6 max-w-3xl mx-auto space-y-6">
@@ -148,12 +130,6 @@ export default function PrepHomeClient() {
       {error && (
         <div role="alert" className="text-coral-700 bg-coral-50 border border-coral-200 rounded-xl px-4 py-3">
           {error}
-        </div>
-      )}
-
-      {unsupportedKind && (
-        <div role="alert" className="text-ink-700 bg-honey-50 border border-honey-200 rounded-xl px-4 py-3">
-          {t("prep.home.unsupportedKind")}
         </div>
       )}
 
@@ -200,10 +176,14 @@ export default function PrepHomeClient() {
             </>
           )}
 
+          <LaunchNotice decision={mixLaunch} />
+
           <Link
             href="/prep/verbal"
             data-testid="daily-mix-launch"
-            onClick={() => launchPlan(mix, "daily_mix")}
+            data-launchable={mixLaunch.launchable ? "true" : "false"}
+            aria-disabled={mixLaunch.launchable ? undefined : true}
+            onClick={onLaunch(mixLaunch)}
             className="mt-5 flex items-center justify-center rounded-xl bg-forest-500 text-white font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
           >
             {t("prep.home.start")}
@@ -229,14 +209,19 @@ export default function PrepHomeClient() {
             </p>
           )}
           {hasWeekendBlock && weekendMix && (
-            <Link
-              href="/prep/verbal"
-              data-testid="weekend-launch"
-              onClick={() => launchPlan(weekendMix, "section_block")}
-              className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
-            >
-              {t("prep.home.weekendStart")}
-            </Link>
+            <>
+              <LaunchNotice decision={weekendLaunch} />
+              <Link
+                href="/prep/verbal"
+                data-testid="weekend-launch"
+                data-launchable={weekendLaunch.launchable ? "true" : "false"}
+                aria-disabled={weekendLaunch.launchable ? undefined : true}
+                onClick={onLaunch(weekendLaunch)}
+                className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+              >
+                {t("prep.home.weekendStart")}
+              </Link>
+            </>
           )}
         </section>
       )}
@@ -249,6 +234,39 @@ export default function PrepHomeClient() {
           {t("prep.home.backHome")}
         </Link>
       </div>
+    </div>
+  );
+}
+
+/**
+ * What a launch leaves out. A mix that cannot start at all is an alert; a mix
+ * that starts with only its verbal items is a note. Either way the kinds are
+ * named, so no part of the mix disappears silently.
+ */
+function LaunchNotice({ decision }: { decision: LaunchDecision }) {
+  const { t } = useTranslation();
+  if (decision.unsupportedKinds.length === 0) return null;
+  const kinds = decision.unsupportedKinds
+    .map((kind) => t(`prep.home.kindLabel.${kind}`))
+    .join(" · ");
+  if (decision.launchable) {
+    return (
+      <p
+        role="status"
+        data-testid="launch-partial"
+        className="mt-3 text-sm text-ink-700 bg-honey-50 border border-honey-200 rounded-xl px-4 py-3"
+      >
+        {t("prep.home.partialLaunch", { kinds })}
+      </p>
+    );
+  }
+  return (
+    <div
+      role="alert"
+      data-testid="launch-unsupported"
+      className="mt-3 text-ink-700 bg-honey-50 border border-honey-200 rounded-xl px-4 py-3"
+    >
+      {t("prep.home.unsupportedKind", { kinds })}
     </div>
   );
 }

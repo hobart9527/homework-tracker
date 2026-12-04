@@ -494,7 +494,8 @@
         "reading": "Reading drill"
       },
       "backHome": "Back",
-      "unsupportedKind": "This practice type is not supported yet — pick another item from the mix.",
+      "unsupportedKind": "Nothing in this mix can start yet: {kinds} isn't supported here. Try another item.",
+      "partialLaunch": "Starting runs the verbal items only; {kinds} isn't supported yet and stays out of this session.",
       "sectionLauncher": "Start weekend block"
     },
     "verbal": {
