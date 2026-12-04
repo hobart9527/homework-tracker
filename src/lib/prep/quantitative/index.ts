@@ -174,6 +174,8 @@ export function generateQuantitativeBatch(input: {
 export { QUANTITATIVE_TEMPLATES } from "./templates";
 export {
   QuantitativeGenerationError,
+  isQuantitativeDifficulty,
+  isQuantitativeDomain,
   type GeneratedQuantitativeItem,
   type QuantitativeDifficulty,
   type QuantitativeDomain,
