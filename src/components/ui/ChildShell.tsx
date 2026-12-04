@@ -23,12 +23,14 @@ export interface ChildShellProps {
   children: ReactNode;
   showNav?: boolean;
   hero?: ReactNode;
+  /** Replaces the default tabs. Callers compose from DEFAULT_TABS. */
+  tabs?: NavTab[];
   className?: string;
 }
 
 // ── Default tab configuration ─────────────────────────────────────
 
-const DEFAULT_TABS: NavTab[] = [
+export const DEFAULT_TABS: NavTab[] = [
   {
     label: "今日",
     href: "/",
@@ -72,6 +74,7 @@ export default function ChildShell({
   children,
   showNav = true,
   hero,
+  tabs = DEFAULT_TABS,
   className,
 }: ChildShellProps) {
   const pathname = usePathname();
@@ -90,7 +93,7 @@ export default function ChildShell({
       {showNav && (
         <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-ink-300 z-50 safe-area-pb">
           <div className="h-16 flex items-center justify-around max-w-5xl mx-auto px-4">
-            {DEFAULT_TABS.map(({ href, label, icon }) => {
+            {tabs.map(({ href, label, icon }) => {
               const isActive =
                 href === "/"
                   ? pathname === "/"

@@ -1,0 +1,966 @@
+import { createElement } from "react";
+import { render, screen, waitFor, act } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Prep-specific translation dictionary (overrides the setup-file mock for
+// this file — test-level vi.mock wins). `t` is hoisted so its identity is
+// stable across renders: components use it in effect deps.
+vi.mock("@/hooks/useTranslation", () => {
+  const translate = (key: string, vars?: Record<string, unknown>) => {
+      const dict: Record<string, string> = {
+        "common.loading": "加载中",
+        "prep.nav.entry": "备考",
+        "prep.home.title": "备考练习",
+        "prep.home.subtitle": "Adaptive Daily Mix",
+        "prep.home.dailyMix": "每日混练",
+        "prep.home.sectionBlock": "周末专项",
+        "prep.home.budget": "时间预算：{minutes} 分钟",
+        "prep.home.itemsInMix": "共 {count} 项",
+        "prep.home.empty": "今天没有待练习的内容，随时可以开始下一次练习。",
+        "prep.home.loadError": "练习内容加载失败，请稍后重试。",
+        "prep.home.weekendUnavailable": "家长未设置周末专项，练习每日混练即可。",
+        "prep.home.kindLabel.vocab_review": "词汇复习",
+        "prep.home.kindLabel.mistake_redrill": "错题重练",
+        "prep.home.kindLabel.verbal": "语文练习",
+        "prep.home.kindLabel.reading": "阅读练习",
+        "prep.verbal.synonymDrill": "同义词速练",
+        "prep.verbal.analogyDrill": "类比桥梁训练",
+        "prep.verbal.timeLeft": "剩余时间：{seconds} 秒",
+        "prep.verbal.timeSpent": "用时：{seconds} 秒",
+        "prep.verbal.hintReveal": "显示提示",
+        "prep.verbal.hintShown": "词根/词缀：{hint}",
+        "prep.verbal.hintUnavailable": "这道题没有可用的词根提示。",
+        "prep.verbal.bridgePrompt": "先选出这两个词之间的关系",
+        "prep.verbal.bridgeRequired": "请先确定题干的关系桥梁，再选择答案。",
+        "prep.verbal.skip": "跳过（0 分）",
+        "prep.verbal.flagGuess": "标记为猜测",
+        "prep.verbal.flagged": "已标记猜测（答错 -0.25）",
+        "prep.verbal.submit": "提交答案",
+        "prep.verbal.loadError": "题目加载失败，请稍后重试。",
+        "prep.verbal.empty": "暂时没有可练习的题目。",
+        "prep.verbal.sessionError": "练习提交失败，请重试。",
+        "prep.verbal.accuracy": "正确率：{percent}%",
+        "prep.verbal.netScore":
+          "净得分：{net}（答对 {correct}，答错 {incorrect}，跳过 {skipped}）",
+        "prep.verbal.timing": "本题用时 {seconds} 秒",
+        "prep.verbal.backHome": "返回",
+        "prep.checkin.label": "今日打卡",
+        "prep.checkin.created": "打卡成功，作业已记录。",
+        "prep.checkin.deduped": "今天已经打过卡了。",
+        "prep.checkin.skipped": "没有匹配的每日作业，未自动打卡。",
+        "prep.checkin.failed": "打卡失败，练习成绩已保存，但作业记录未更新。",
+        "prep.checkin.unknown": "打卡状态未知，请稍后查看。",
+        "prep.vault.title": "错题本",
+        "prep.vault.subtitle": "复习队列",
+        "prep.vault.dueNow": "待复习",
+        "prep.vault.all": "全部",
+        "prep.vault.empty": "错题本是空的，继续保持！",
+        "prep.vault.loadError": "错题本加载失败，请稍后重试。",
+        "prep.vault.rootCauseLabel": "错因",
+        "prep.vault.markMastered": "标记为已掌握",
+        "prep.vault.markActive": "恢复复习",
+        "prep.vault.updateError": "更新失败，请重试。",
+        "prep.vault.reviewAt": "下次复习：{date}",
+        "prep.vault.rootCause.unknown_vocab": "词汇不认识",
+        "prep.vault.rootCause.bridge_misread": "关系看错",
+        "prep.vault.rootCause.inference_gap": "推理不足",
+        "prep.vault.rootCause.careless": "粗心",
+        "prep.vault.rootCause.pacing_timeout": "超时",
+        "prep.vault.rootCause.unclassified": "未分类",
+        "prep.vault.status.active": "复习中",
+        "prep.vault.status.mastered": "已掌握",
+        "prep.vault.domain.verbal_synonym": "同义词",
+        "prep.vault.domain.verbal_analogy": "类比",
+        "prep.vault.domain.reading": "阅读",
+      };
+      let text = dict[key] ?? key;
+      if (vars) {
+        for (const [name, value] of Object.entries(vars)) {
+          text = text.replaceAll(`{${name}}`, String(value));
+        }
+      }
+      return text;
+  };
+  return {
+    useTranslation: () => ({ t: translate }),
+  };
+});
+
+vi.mock("next-intl", async () => ({
+  useLocale: () => "zh",
+}));
+
+// The setup-file router mock returns a fresh object per call; components list
+// `router` in effect deps, so the test needs one stable identity.
+vi.mock("next/navigation", () => {
+  const stableRouter = {
+    push: vi.fn(),
+    replace: vi.fn(),
+    prefetch: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    refresh: vi.fn(),
+  };
+  return { useRouter: () => stableRouter };
+});
+
+const createClientMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: createClientMock,
+}));
+
+import PrepVerbalDrill from "@/components/prep/PrepVerbalDrill";
+import PrepVaultClient from "@/components/prep/PrepVaultClient";
+import PrepHomeClient from "@/components/prep/PrepHomeClient";
+import PrepCheckinBanner from "@/components/prep/PrepCheckinBanner";
+import {
+  PACING_MAX_SECONDS,
+  PACING_MIN_SECONDS,
+} from "@/components/prep/usePacingTimer";
+import { resolveCheckinStatus } from "@/components/prep/prepClient";
+import {
+  isCandidateEligible,
+  type DailyMixCandidate,
+} from "@/lib/prep/daily-mix";
+import { BRIDGE_TYPES, scoreAttempts } from "@/lib/prep/scoring";
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const CHILD_ENABLED = { id: "child-1", prep_enabled: true, prep_tracks: ["ssat"] };
+const CHILD_DISABLED = { id: "child-1", prep_enabled: false, prep_tracks: [] };
+
+const SYNONYM_ITEM = {
+  id: "0b7fd340-1111-4111-8111-111111111111",
+  source_type: "ai_generated",
+  item_type: "synonym",
+  difficulty_level: "ssat_middle",
+  stem: "lucid",
+  bridge_type: null,
+  bridge_sentence: null,
+  options: ["clear", "muddy", "rapid", "hidden", "fragile"],
+  vocab_tier: "tier_2",
+  status: "published",
+  parent_id: null,
+};
+
+const ANALOGY_ITEM = {
+  id: "0b7fd340-2222-4222-8222-222222222222",
+  source_type: "ai_generated",
+  item_type: "analogy",
+  difficulty_level: "ssat_middle",
+  stem: "parched is to drought",
+  bridge_type: "cause-effect",
+  bridge_sentence: "A drought makes things parched.",
+  options: ["soaked : flood", "frozen : chill", "loud : silence", "tiny : giant", "calm : storm"],
+  vocab_tier: "tier_2",
+  status: "published",
+  parent_id: null,
+};
+
+const MIX_ITEMS = [
+  { kind: "vocab_review", refId: "card-1", estimatedMinutes: 1 },
+  { kind: "mistake_redrill", refId: "m-1", estimatedMinutes: 2 },
+  { kind: "verbal", refId: "v-1", estimatedMinutes: 3 },
+];
+
+const MIX_RESPONSE = {
+  mode: "daily_mix",
+  budgetMinutes: 30,
+  totalMinutes: 6,
+  items: MIX_ITEMS,
+};
+
+const VAULT_ENTRIES = [
+  {
+    id: "mk-1",
+    child_id: "child-1",
+    domain: "verbal_synonym",
+    item_ref_id: null,
+    custom_snapshot: null,
+    root_cause: "unknown_vocab",
+    status: "active",
+    next_review_at: "2026-01-01T00:00:00.000Z", // past → due
+    review_streak: 0,
+    source: "auto_drill",
+    created_at: "2025-12-20T00:00:00.000Z",
+  },
+  {
+    id: "mk-2",
+    child_id: "child-1",
+    domain: "reading",
+    item_ref_id: null,
+    custom_snapshot: null,
+    root_cause: "careless",
+    status: "mastered",
+    next_review_at: "2026-01-02T00:00:00.000Z", // past but mastered → never due
+    review_streak: 3,
+    source: "auto_drill",
+    created_at: "2025-12-20T00:00:00.000Z",
+  },
+];
+
+// Child-supabase client: children row + auth only; every HTTP call goes
+// through fetch, which each test stubs.
+function makeSupabaseClient(childRow: Record<string, unknown> | null) {
+  return {
+    auth: {
+      getSession: vi.fn().mockResolvedValue({
+        data: { session: { user: { id: "child-1" } } },
+      }),
+    },
+    from: vi.fn((table: string) => {
+      if (table === "children") {
+        const builder = {
+          select: () => builder,
+          eq: () => builder,
+          single: vi.fn().mockResolvedValue({ data: childRow, error: null }),
+        };
+        return builder;
+      }
+      return { select: () => ({ eq: vi.fn() }) };
+    }),
+    rpc: vi.fn().mockResolvedValue({
+      data: { id: "session-9", child_id: "child-1", session_mode: "daily_mix", prep_track: "ssat", started_at: "2026-12-04T00:00:00Z", completed_at: null, duration_seconds: null, items_completed: 0, checkin_status: null, check_in_id: null },
+      error: null,
+    }),
+  };
+}
+
+function jsonResponse(payload: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+  };
+}
+
+const COMPLETION_BASE = {
+  status: "completed",
+  sessionId: "session-9",
+  rawScore: 1,
+  netScore: 0.75,
+  correct: 1,
+  incorrect: 1,
+  skipped: 0,
+  attempts: 2,
+  vocabApplied: 0,
+};
+
+// Predicted/scaled/percentile score patterns that must never appear in
+// child-facing rendered text.
+const FORBIDDEN_SCORE_PATTERNS = [
+  /\b\d{3,4}\s*(SSAT|scaled)\b/i,
+  /\bSSAT\s*(scaled|percentile)\b/i,
+  /\bscaled\s*score\b/i,
+  /\bpercentile\b/i,
+  /\bprojected\s*(score|test)\b/i,
+  /\bpredicted\b/i,
+];
+
+function expectNoForbiddenScoreText(container: HTMLElement) {
+  const text = container.textContent ?? "";
+  for (const pattern of FORBIDDEN_SCORE_PATTERNS) {
+    expect(text).not.toMatch(pattern);
+  }
+}
+
+beforeEach(() => {
+  createClientMock.mockReset();
+  createClientMock.mockImplementation(() => makeSupabaseClient(CHILD_ENABLED));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+// ---------------------------------------------------------------------------
+// /prep home — mix rendering, mode, budget
+// ---------------------------------------------------------------------------
+
+describe("Prep home (/prep)", () => {
+  it("renders the daily mix items, budget, and mode", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse(MIX_RESPONSE)
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(createElement(PrepHomeClient));
+
+    await waitFor(() =>
+      expect(screen.getByText("备考练习")).toBeInTheDocument()
+    );
+    await waitFor(() => {
+      expect(screen.getByText("词汇复习")).toBeInTheDocument();
+      expect(screen.getByText("错题重练")).toBeInTheDocument();
+      expect(screen.getByText("语文练习")).toBeInTheDocument();
+    });
+    expect(screen.getByText("时间预算：30 分钟")).toBeInTheDocument();
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("shows the empty state when the mix has no items", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/daily-mix")
+            ? jsonResponse({ ...MIX_RESPONSE, items: [] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(createElement(PrepHomeClient));
+    await waitFor(() =>
+      expect(screen.getByText("今天没有待练习的内容，随时可以开始下一次练习。")).toBeInTheDocument()
+    );
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("shows the load error state when the daily-mix request fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(jsonResponse({ error: "boom" }, 500)))
+    );
+
+    const { container } = render(createElement(PrepHomeClient));
+    await waitFor(() =>
+      expect(screen.getByText("练习内容加载失败，请稍后重试。")).toBeInTheDocument()
+    );
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("track filtering keeps off-track content out of eligibility (SCEN-SESS-02)", () => {
+    const context = { tracks: ["ssat"], householdParentId: "parent-1" };
+    const toeflCandidate: DailyMixCandidate = {
+      kind: "reading",
+      refId: "q-toefl",
+      estimatedMinutes: 5,
+      track: "toefl",
+      status: "published",
+      parentId: null,
+    };
+    expect(isCandidateEligible(toeflCandidate, context)).toBe(false);
+    expect(
+      isCandidateEligible({ ...toeflCandidate, track: "ssat" }, context)
+    ).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Verbal drill — pacing timer
+// ---------------------------------------------------------------------------
+
+describe("Verbal pacing timer (SCEN-VERB-01)", () => {
+  it("band constants sit inside the 20–30 second requirement", () => {
+    expect(PACING_MIN_SECONDS).toBeGreaterThanOrEqual(20);
+    expect(PACING_MAX_SECONDS).toBeLessThanOrEqual(30);
+    expect(PACING_MAX_SECONDS).toBeGreaterThan(PACING_MIN_SECONDS);
+  });
+
+  it("counts down inside the band and records the spent time", async () => {
+    // Fake timers go in BEFORE mount: flipping them after the hook started its
+    // interval freezes Date.now() math against the simulated clock.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T10:00:00Z"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "synonym" })
+    );
+
+    // Poll with fake-timer advances (waitFor's real-interval polling never
+    // fires under fake timers): the async load resolves, phase flips to
+    // "drill", and the timer mounts at the band top.
+    await act(async () => {
+      for (let i = 0; i < 200; i++) {
+        await vi.advanceTimersByTimeAsync(50);
+        if (screen.queryByTestId("pacing-timer")) break;
+      }
+    });
+    const timer = screen.getByTestId("pacing-timer");
+    const initial = Number(timer.getAttribute("data-pacing-seconds"));
+    expect(initial).toBeLessThanOrEqual(PACING_MAX_SECONDS);
+    expect(initial).toBeGreaterThan(PACING_MIN_SECONDS);
+
+    // 25 simulated seconds later the countdown sits in the low band.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    const mid = Number(
+      screen.getByTestId("pacing-timer").getAttribute("data-pacing-seconds")
+    );
+    expect(mid).toBeGreaterThanOrEqual(0);
+    expect(mid).toBeLessThanOrEqual(PACING_MAX_SECONDS - 20);
+
+    // Submit; the recorded timeSpentMs reflects the simulated wall clock.
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("feedback-accuracy")).toBeInTheDocument();
+    const completionCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const answersBody = (completionCall[1] as RequestInit).body;
+    const parsed = JSON.parse(String(answersBody));
+    expect(parsed.durationSeconds).toBeGreaterThanOrEqual(20);
+    expect(parsed.answers[0].timeSpentMs).toBeGreaterThanOrEqual(20_000);
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("timer text remains live under reduced motion (no animation classes on the timer)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "synonym" })
+    );
+    await waitFor(() => expect(screen.getByTestId("pacing-timer")).toBeInTheDocument());
+
+    // The timer element itself carries no animation utility: text updates are
+    // not motion, and prefers-reduced-motion disables nothing essential here.
+    const timer = screen.getByTestId("pacing-timer");
+    expect(timer.className).not.toMatch(/animate-/);
+    expectNoForbiddenScoreText(container);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Verbal drill — hint / bridge / skip / flag
+// ---------------------------------------------------------------------------
+
+describe("Verbal hint (SCEN-VERB-02)", () => {
+  it("reveals root/affix morphology and never the correct answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/api/prep/verbal")) {
+          return Promise.resolve(jsonResponse({ items: [SYNONYM_ITEM] }));
+        }
+        if (url.includes("/api/reading/dictionary")) {
+          return Promise.resolve(
+            jsonResponse({
+              word: "lucid",
+              language: "en",
+              found: true,
+              rootsAffixes: {
+                roots: ["luc (light)"],
+                prefixes: [],
+                suffixes: ["-id"],
+              },
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "synonym" })
+    );
+    await waitFor(() => expect(screen.getByTestId("hint-reveal")).toBeInTheDocument());
+
+    act(() => {
+      (screen.getByTestId("hint-reveal") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() => expect(screen.getByTestId("hint-shown")).toBeInTheDocument());
+    const hintText = screen.getByTestId("hint-shown").textContent ?? "";
+    expect(hintText).toContain("luc (light)");
+    // The hint shows morphology, not the stored answer key.
+    expect(hintText).not.toContain("clear");
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("renders the explicit missing-hint state when the dictionary has no morphology", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/api/prep/verbal")) {
+          return Promise.resolve(jsonResponse({ items: [SYNONYM_ITEM] }));
+        }
+        if (url.includes("/api/reading/dictionary")) {
+          return Promise.resolve(
+            jsonResponse({ word: "lucid", language: "en", found: true })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("hint-reveal")).toBeInTheDocument());
+    act(() => {
+      (screen.getByTestId("hint-reveal") as HTMLButtonElement).click();
+    });
+    await waitFor(() => expect(screen.getByTestId("hint-missing")).toBeInTheDocument());
+  });
+});
+
+describe("Analogy bridge gate (SCEN-VERB-03)", () => {
+  it("options are disabled until a bridge is recorded, then selectable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [ANALOGY_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "analogy" })
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+
+    // Locked: every option disabled, gate message visible.
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).toBeDisabled();
+    }
+    expect(screen.getByTestId("bridge-gate-message")).toBeInTheDocument();
+
+    // Record the bridge: one supported type.
+    act(() => {
+      (screen.getByTestId(`bridge-${BRIDGE_TYPES[3]}`) as HTMLButtonElement).click();
+    });
+
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).not.toBeDisabled();
+    }
+    expect(screen.queryByTestId("bridge-gate-message")).not.toBeInTheDocument();
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("synonym drill has no bridge gate", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+    for (const option of screen.getAllByTestId("answer-option")) {
+      expect(option).not.toBeDisabled();
+    }
+  });
+});
+
+describe("Skip and Guessing Flag (SCEN-VERB-05 / SCEN-VERB-06)", () => {
+  function stubDrill(items: unknown[]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+  }
+
+  it("Skip submits a zero-point attempt: null answer, skipped action state", async () => {
+    stubDrill([SYNONYM_ITEM]);
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("skip-button")).toBeInTheDocument());
+
+    act(() => {
+      (screen.getByTestId("skip-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("feedback-accuracy")).toBeInTheDocument()
+    );
+    const completionCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const answersBody = (completionCall[1] as RequestInit).body;
+    const parsed = JSON.parse(String(answersBody));
+    expect(parsed.answers).toHaveLength(1);
+    expect(parsed.answers[0].actionState).toBe("skipped");
+    expect(parsed.answers[0].selectedAnswer).toBeNull();
+
+    // Skip contributes zero: 1 skipped attempt grades to 0 net.
+    const graded = scoreAttempts([{ isCorrect: false, actionState: "skipped" }]);
+    expect(graded.netScore).toBe(0);
+  });
+
+  it("Flag Guess is visible and toggles the attempt action state", async () => {
+    stubDrill([SYNONYM_ITEM]);
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("flag-guess")).toBeInTheDocument());
+
+    const flag = screen.getByTestId("flag-guess");
+    expect(flag.getAttribute("data-flag-guess")).toBe("false");
+    act(() => {
+      (flag as HTMLButtonElement).click();
+    });
+    expect(screen.getByTestId("flag-guess").getAttribute("data-flag-guess")).toBe("true");
+
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("feedback-accuracy")).toBeInTheDocument()
+    );
+    const completionCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => String(call[0]).includes("/api/prep/sessions/complete")
+    )!;
+    const answersBody = (completionCall[1] as RequestInit).body;
+    const parsed = JSON.parse(String(answersBody));
+    expect(parsed.answers[0].actionState).toBe("flagged_guess");
+
+    // A wrong flagged guess takes the -0.25 penalty.
+    const graded = scoreAttempts([{ isCorrect: false, actionState: "flagged_guess" }]);
+    expect(graded.netScore).toBe(-0.25);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Feedback — process metrics, no predicted score
+// ---------------------------------------------------------------------------
+
+describe("Process feedback (SCEN-VERB-12 / SCEN-SESS-12)", () => {
+  it("shows accuracy, net score, and timing without any predicted score pattern", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse(COMPLETION_BASE)
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "synonym" })
+    );
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("feedback-net-score")).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("feedback-net-score").textContent).toContain("0.75");
+    expectNoForbiddenScoreText(container);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Check-in honesty — all four states + unknown
+// ---------------------------------------------------------------------------
+
+describe("Honest check-in matrix (SCEN-SESS-12 harness)", () => {
+  const CASES = [
+    { status: "created", text: "打卡成功，作业已记录。" },
+    { status: "deduped", text: "今天已经打过卡了。" },
+    { status: "skipped", text: "没有匹配的每日作业，未自动打卡。" },
+    { status: "failed", text: "打卡失败，练习成绩已保存，但作业记录未更新。" },
+  ] as const;
+
+  it.each(CASES)("renders $status distinctly and honestly", ({ status, text }) => {
+    const { container } = render(
+      createElement(PrepCheckinBanner, { status })
+    );
+    const banner = screen.getByRole("status");
+    expect(banner.getAttribute("data-checkin-status")).toBe(status);
+    expect(banner.textContent).toContain(text);
+
+    // failed is never styled as the success tone (forest).
+    if (status === "failed") {
+      expect(banner.className).not.toContain("bg-forest-50");
+      expect(container.textContent).toContain("打卡失败");
+    }
+  });
+
+  it("renders a missing/unknown status as unknown, never as success", () => {
+    render(createElement(PrepCheckinBanner, { status: "unknown" }));
+    const banner = screen.getByRole("status");
+    expect(banner.getAttribute("data-checkin-status")).toBe("unknown");
+    expect(banner.textContent).not.toContain("打卡成功");
+  });
+
+  it("resolveCheckinStatus maps a missing check-in object to unknown", () => {
+    expect(
+      resolveCheckinStatus({ ...COMPLETION_BASE, checkin: null })
+    ).toBe("unknown");
+    expect(
+      resolveCheckinStatus({ ...COMPLETION_BASE, checkin: { status: "failed", homework_id: null } })
+    ).toBe("failed");
+  });
+
+  it("the drill feedback surface shows the server-reported failed state verbatim", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse({
+                  ...COMPLETION_BASE,
+                  checkin: { status: "failed", reason: "write error", homework_id: "hw-1" },
+                })
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").getAttribute("data-checkin-status")).toBe("failed")
+    );
+    expect(screen.getByRole("status").textContent).toContain("打卡失败");
+  });
+
+  it("an already_completed replay (checkin: null) shows unknown, not success", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : url.includes("/api/prep/sessions/complete")
+              ? jsonResponse({ ...COMPLETION_BASE, status: "already_completed", checkin: null })
+              : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+    act(() => {
+      (screen.getAllByTestId("answer-option")[0] as HTMLButtonElement).click();
+    });
+    act(() => {
+      (screen.getByTestId("submit-button") as HTMLButtonElement).click();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").getAttribute("data-checkin-status")).toBe("unknown")
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Mistake Vault
+// ---------------------------------------------------------------------------
+
+describe("Mistake Vault (/prep/vault)", () => {
+  it("lists entries with root-cause tags and the due queue excludes mastered rows", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/mistakes")
+            ? jsonResponse({ entries: VAULT_ENTRIES })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(createElement(PrepVaultClient));
+    // Initial filter is "due": mk-1 (active, past review) shows; mk-2 is
+    // mastered and must never re-enter the queue.
+    await waitFor(() => expect(screen.getAllByTestId("vault-entry")).toHaveLength(1));
+
+    const dueTab = screen.getByTestId("vault-filter-due");
+    expect((dueTab as HTMLButtonElement).getAttribute("aria-selected")).toBe("true");
+    let entries = screen.getAllByTestId("vault-entry");
+    expect(entries).toHaveLength(1);
+    expect(entries[0].getAttribute("data-root-cause")).toBe("unknown_vocab");
+
+    act(() => {
+      (screen.getByTestId("vault-filter-all") as HTMLButtonElement).click();
+    });
+    await waitFor(() => expect(screen.getAllByTestId("vault-entry")).toHaveLength(2));
+    entries = screen.getAllByTestId("vault-entry");
+    expect(entries[1].getAttribute("data-status")).toBe("mastered");
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("sends the PATCH reclassification and applies the server response", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        url.includes("/api/prep/mistakes")
+          ? jsonResponse({ entries: VAULT_ENTRIES })
+          : jsonResponse({}, 404)
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(createElement(PrepVaultClient));
+    await waitFor(() => expect(screen.getAllByTestId("vault-entry")).toHaveLength(1));
+
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        init?.method === "PATCH"
+          ? jsonResponse({ mistake: { ...VAULT_ENTRIES[0], status: "mastered" } })
+          : jsonResponse({ entries: VAULT_ENTRIES })
+      )
+    );
+
+    act(() => {
+      (
+        screen.getByTestId(`vault-toggle-${VAULT_ENTRIES[0].id}`) as HTMLButtonElement
+      ).click();
+    });
+
+    const patchCall = fetchMock.mock.calls.find(
+      (call) => typeof call[1] === "object" && call[1]?.method === "PATCH"
+    );
+    expect(patchCall).toBeDefined();
+    const patchBody = JSON.parse(String(patchCall![1].body));
+    expect(patchBody.mistakeId).toBe("mk-1");
+    expect(patchBody.status).toBe("mastered");
+  });
+
+  it("renders the vault empty state", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/mistakes")
+            ? jsonResponse({ entries: [] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(createElement(PrepVaultClient));
+    await waitFor(() => expect(screen.getByText("错题本是空的，继续保持！")).toBeInTheDocument());
+    expectNoForbiddenScoreText(container);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Accessibility invariants
+// ---------------------------------------------------------------------------
+
+describe("Accessibility invariants", () => {
+  it("interactive drill controls keep ≥44pt touch targets", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [ANALOGY_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    const { container } = render(
+      createElement(PrepVerbalDrill, { mode: "analogy" })
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId("answer-option").length).toBeGreaterThan(0)
+    );
+
+    const targets = [
+      ...screen.getAllByTestId("answer-option"),
+      ...BRIDGE_TYPES.map((bridge) => screen.getByTestId(`bridge-${bridge}`)),
+      screen.getByTestId("hint-reveal"),
+      screen.getByTestId("flag-guess"),
+      screen.getByTestId("skip-button"),
+      screen.getByTestId("submit-button"),
+    ];
+    for (const element of targets) {
+      expect(element.className).toMatch(/min-h-\[44px\]|min-h-\[48px\]/);
+    }
+    expectNoForbiddenScoreText(container);
+  });
+
+  it("interactive controls are keyboard focusable with visible focus styles", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/api/prep/verbal")
+            ? jsonResponse({ items: [SYNONYM_ITEM] })
+            : jsonResponse({}, 404)
+        )
+      )
+    );
+
+    render(createElement(PrepVerbalDrill, { mode: "synonym" }));
+    await waitFor(() => expect(screen.getByTestId("submit-button")).toBeInTheDocument());
+
+    for (const testId of ["hint-reveal", "flag-guess", "skip-button", "submit-button"]) {
+      const element = screen.getByTestId(testId);
+      expect(element.tagName).toBe("BUTTON");
+      // The visible-focus rule: every control carries an outline token.
+      expect(element.className).toMatch(/focus-visible:outline/);
+    }
+  });
+});

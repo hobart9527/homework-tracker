@@ -375,6 +375,10 @@
       "profile": "Profile",
       "notifications": "Notifications",
       "language": "Language"
+    },
+    "prep": {
+      "insightsTitle": "Prep Insights",
+      "settingsTitle": "Prep Settings"
     }
   },
   "reading": {
@@ -465,6 +469,99 @@
       "uploading": "Uploading {progress}%",
       "reRecord": "Re-record",
       "close": "Close"
+    }
+  },
+  "prep": {
+    "nav": {
+      "entry": "Prep"
+    },
+    "home": {
+      "title": "Prep Studio",
+      "subtitle": "Adaptive Daily Mix",
+      "sectionBlock": "Weekend Section Block",
+      "dailyMix": "Daily Mix",
+      "budget": "Time budget: {minutes} min",
+      "itemsInMix": "{count} items",
+      "empty": "Nothing is due right now. You can start your next practice any time.",
+      "loadError": "Could not load your practice plan. Please try again.",
+      "start": "Start practice",
+      "weekendStart": "Start weekend block",
+      "weekendUnavailable": "No weekend block is configured — the Daily Mix is your practice.",
+      "kindLabel": {
+        "vocab_review": "Vocabulary review",
+        "mistake_redrill": "Mistake re-drill",
+        "verbal": "Verbal drill",
+        "reading": "Reading drill"
+      },
+      "backHome": "Back"
+    },
+    "verbal": {
+      "title": "SSAT Verbal",
+      "synonymDrill": "Synonym Speed Drill",
+      "analogyDrill": "Analogy Bridge Trainer",
+      "timeLeft": "Time left: {seconds}s",
+      "timeSpent": "Time spent: {seconds}s",
+      "hint": "Root hint",
+      "hintReveal": "Show hint",
+      "hintShown": "Roots/affixes: {hint}",
+      "hintUnavailable": "No root hint is available for this item.",
+      "bridgePrompt": "First choose how the two words are related",
+      "bridgeRequired": "Record the bridge relationship before the options unlock.",
+      "skip": "Skip (0 pts)",
+      "flagGuess": "Flag as guess",
+      "flagged": "Flagged as guess (−0.25 if wrong)",
+      "submit": "Submit answer",
+      "next": "Next item",
+      "finish": "Finish drill",
+      "accuracy": "Accuracy: {percent}%",
+      "netScore": "Net score: {net} ({correct} correct, {incorrect} incorrect, {skipped} skipped)",
+      "timing": "This item took {seconds}s",
+      "explanation": "Explanation",
+      "loadError": "Could not load drill items. Please try again.",
+      "empty": "No drill items are available right now.",
+      "sessionError": "Could not submit the drill. Please try again.",
+      "checkinLabel": "Homework check-in",
+      "backHome": "Back"
+    },
+    "vault": {
+      "title": "Mistake Vault",
+      "subtitle": "Review queue",
+      "dueNow": "Due now",
+      "all": "All",
+      "empty": "Your vault is empty — keep it up!",
+      "loadError": "Could not load the vault. Please try again.",
+      "rootCauseLabel": "Root cause",
+      "statusLabel": "Status",
+      "markMastered": "Mark mastered",
+      "markActive": "Keep reviewing",
+      "updateError": "Update failed. Please try again.",
+      "reviewAt": "Next review: {date}",
+      "rootCause": {
+        "unknown_vocab": "Unknown vocabulary",
+        "bridge_misread": "Bridge misread",
+        "inference_gap": "Inference gap",
+        "careless": "Careless",
+        "pacing_timeout": "Pacing timeout",
+        "unclassified": "Unclassified"
+      },
+      "status": {
+        "active": "Reviewing",
+        "mastered": "Mastered"
+      },
+      "domain": {
+        "verbal_synonym": "Synonym",
+        "verbal_analogy": "Analogy",
+        "reading": "Reading"
+      },
+      "backHome": "Back"
+    },
+    "checkin": {
+      "label": "Today's check-in",
+      "created": "Checked in — your homework is recorded.",
+      "deduped": "Already checked in today.",
+      "skipped": "No matching daily homework, so no check-in was recorded.",
+      "failed": "Check-in failed — your drill result is saved, but the homework record was not updated.",
+      "unknown": "Check-in status is unknown. Check back later."
     }
   }
 }
