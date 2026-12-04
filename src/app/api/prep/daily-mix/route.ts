@@ -88,6 +88,17 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: verbalError.message }, { status: 500 });
   }
 
+  // Exam-profile reading questions on published articles are targeted drills;
+  // general_ib content and draft/archived articles never enter the mix.
+  const { data: readingQuestions, error: readingError } = await supabase
+    .from("reading_questions")
+    .select("id, reading_articles!inner(status, passage_profile, estimated_minutes)")
+    .eq("reading_articles.status", "published")
+    .in("reading_articles.passage_profile", ["ssat_passage", "toefl_passage"]);
+  if (readingError) {
+    return NextResponse.json({ error: readingError.message }, { status: 500 });
+  }
+
   // Verbal drills are SSAT content; the track filter keeps them out of a
   // TOEFL-only mix.
   const candidates: DailyMixCandidate[] = (verbalItems ?? []).map((item) => ({
@@ -99,11 +110,39 @@ export async function GET(request: Request) {
     parentId: item.parent_id,
   }));
 
+  // reading_articles has no household owner column: every article is shared
+  // global content, so parentId stays null.
+  const readingCandidates: DailyMixCandidate[] = (readingQuestions ?? []).flatMap(
+    (question) => {
+      const article = Array.isArray(question.reading_articles)
+        ? question.reading_articles[0]
+        : question.reading_articles;
+      if (!article) {
+        return [];
+      }
+      // Belt and braces: only exam profiles map to a Prep track; a leaked
+      // general_ib row is dropped here too.
+      if (article.passage_profile !== "ssat_passage" && article.passage_profile !== "toefl_passage") {
+        return [];
+      }
+      return [
+        {
+          kind: "reading" as const,
+          refId: question.id,
+          estimatedMinutes: article.estimated_minutes ?? 5,
+          track: (article.passage_profile === "toefl_passage" ? "toefl" : "ssat") as PrepTrack,
+          status: article.status as DailyMixCandidate["status"],
+          parentId: null,
+        },
+      ];
+    }
+  );
+
   const mix = assembleDailyMix({
     budgetMinutes,
     dueVocab: (dueCards ?? []).map((card) => ({ cardId: card.id })),
     dueMistakes: (dueMistakes ?? []).map((mistake) => ({ mistakeId: mistake.id })),
-    candidates,
+    candidates: [...candidates, ...readingCandidates],
     tracks: config.prepTracks,
     householdParentId: child.parent_id,
   });

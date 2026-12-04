@@ -2,12 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const createClientMock = vi.hoisted(() => vi.fn());
 const lookupChineseWordMock = vi.hoisted(() => vi.fn());
+const providerCreateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: createClientMock,
 }));
 vi.mock("@/lib/reading/dictionary-cccedict", () => ({
   lookupChineseWord: lookupChineseWordMock,
+}));
+vi.mock("openai", () => ({
+  default: class MockOpenAI {
+    chat = { completions: { create: providerCreateMock } };
+  },
 }));
 
 import { GET as dictionaryGET } from "@/app/api/reading/dictionary/route";
@@ -90,6 +96,8 @@ describe("SCEN-VOC-03: unknown English word", () => {
   beforeEach(() => {
     createClientMock.mockReset();
     lookupChineseWordMock.mockReset();
+    providerCreateMock.mockReset();
+    providerCreateMock.mockRejectedValue(new Error("provider unavailable"));
   });
 
   it("returns an explicit not-found result and never creates a card", async () => {

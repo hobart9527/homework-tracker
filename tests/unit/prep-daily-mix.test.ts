@@ -121,14 +121,33 @@ describe("daily mix route", () => {
     prep_weekend_minutes: null as number | null,
   };
 
+  type ReadingRow = {
+    id: string;
+    reading_articles: {
+      status: string;
+      passage_profile: string;
+      estimated_minutes: number | null;
+    };
+  };
+
   function table(result: unknown) {
     const builder: Record<string, unknown> = {};
-    for (const method of ["select", "eq", "lte", "or"]) {
+    const eqCalls: Array<[string, unknown]> = [];
+    const inCalls: Array<[string, unknown]> = [];
+    for (const method of ["select", "lte", "or"]) {
       builder[method] = () => builder;
     }
+    builder.eq = (key: string, value: unknown) => {
+      eqCalls.push([key, value]);
+      return builder;
+    };
+    builder.in = (key: string, value: unknown) => {
+      inCalls.push([key, value]);
+      return builder;
+    };
     builder.single = vi.fn().mockResolvedValue(result);
     builder.then = (resolve: (value: unknown) => unknown) => resolve(result);
-    return builder;
+    return { builder, eqCalls, inCalls };
   }
 
   function makeClient(options: {
@@ -137,7 +156,12 @@ describe("daily mix route", () => {
     cards?: Array<{ id: string }>;
     mistakes?: Array<{ id: string }>;
     items?: Array<{ id: string; item_type: string; status: string; parent_id: string | null }>;
+    reading?: ReadingRow[];
   }) {
+    const readingFilters: { eqCalls: Array<[string, unknown]>; inCalls: Array<[string, unknown]> } = {
+      eqCalls: [],
+      inCalls: [],
+    };
     const client = {
       auth: {
         getSession: vi.fn().mockResolvedValue({
@@ -148,21 +172,32 @@ describe("daily mix route", () => {
       },
       from: vi.fn((name: string) => {
         if (name === "children") {
-          return table({ data: options.child === undefined ? CHILD : options.child, error: null });
+          return table({ data: options.child === undefined ? CHILD : options.child, error: null }).builder;
         }
         if (name === "prep_vocab_cards") {
-          return table({ data: options.cards ?? [], error: null });
+          return table({ data: options.cards ?? [], error: null }).builder;
         }
         if (name === "prep_mistakes") {
-          return table({ data: options.mistakes ?? [], error: null });
+          return table({ data: options.mistakes ?? [], error: null }).builder;
         }
         if (name === "prep_verbal_items") {
-          return table({ data: options.items ?? [], error: null });
+          return table({ data: options.items ?? [], error: null }).builder;
+        }
+        if (name === "reading_questions") {
+          const t = table({ data: options.reading ?? [], error: null });
+          readingFilters.eqCalls = t.eqCalls;
+          readingFilters.inCalls = t.inCalls;
+          return t.builder;
         }
         throw new Error(`unexpected table ${name}`);
       }),
     };
-    return client;
+    return { client, readingFilters };
+  }
+
+  function get(url: string, client: unknown) {
+    createClientMock.mockResolvedValue(client);
+    return dailyMixGET(new Request(url));
   }
 
   beforeEach(() => {
@@ -170,21 +205,20 @@ describe("daily mix route", () => {
   });
 
   it("SCEN-SESS-01/03: due cards lead the assembled mix inside the weekday budget", async () => {
-    createClientMock.mockResolvedValue(
-      makeClient({
-        userId: "child-1",
-        cards: [{ id: "card-1" }],
-        mistakes: [{ id: "mistake-1" }],
-        items: [
-          { id: "item-1", item_type: "synonym", status: "published", parent_id: null },
-          { id: "item-2", item_type: "analogy", status: "draft", parent_id: null },
-          { id: "item-3", item_type: "synonym", status: "published", parent_id: "parent-2" },
-        ],
-      })
-    );
+    const { client } = makeClient({
+      userId: "child-1",
+      cards: [{ id: "card-1" }],
+      mistakes: [{ id: "mistake-1" }],
+      items: [
+        { id: "item-1", item_type: "synonym", status: "published", parent_id: null },
+        { id: "item-2", item_type: "analogy", status: "draft", parent_id: null },
+        { id: "item-3", item_type: "synonym", status: "published", parent_id: "parent-2" },
+      ],
+    });
 
-    const response = await dailyMixGET(
-      new Request("http://localhost/api/prep/daily-mix?childId=child-1&day=weekday")
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
     );
     const body = await response.json();
 
@@ -198,10 +232,11 @@ describe("daily mix route", () => {
   });
 
   it("SCEN-ACT-04: an empty weekend target falls back to the weekday Adaptive Daily Mix", async () => {
-    createClientMock.mockResolvedValue(makeClient({ userId: "child-1" }));
+    const { client } = makeClient({ userId: "child-1" });
 
-    const response = await dailyMixGET(
-      new Request("http://localhost/api/prep/daily-mix?childId=child-1&day=weekend")
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekend",
+      client
     );
     const body = await response.json();
 
@@ -211,17 +246,160 @@ describe("daily mix route", () => {
   });
 
   it("uses the weekend Section Block budget when one is configured", async () => {
-    createClientMock.mockResolvedValue(
-      makeClient({ userId: "child-1", child: { ...CHILD, prep_weekend_minutes: 50 } })
-    );
+    const { client } = makeClient({
+      userId: "child-1",
+      child: { ...CHILD, prep_weekend_minutes: 50 },
+    });
 
-    const response = await dailyMixGET(
-      new Request("http://localhost/api/prep/daily-mix?childId=child-1&day=weekend")
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekend",
+      client
     );
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.mode).toBe("section_block");
     expect(body.budgetMinutes).toBe(50);
+  });
+
+  it("SCEN-SESS-02: an SSAT child receives SSAT Reading drills from published exam passages", async () => {
+    const { client, readingFilters } = makeClient({
+      userId: "child-1",
+      reading: [
+        {
+          id: "rq-ssat",
+          reading_articles: {
+            status: "published",
+            passage_profile: "ssat_passage",
+            estimated_minutes: 8,
+          },
+        },
+        {
+          id: "rq-toefl",
+          reading_articles: {
+            status: "published",
+            passage_profile: "toefl_passage",
+            estimated_minutes: 8,
+          },
+        },
+        // Simulate a DB leak: non-exam profiles and unpublished articles are
+        // dropped even if the query let them through.
+        {
+          id: "rq-ib",
+          reading_articles: {
+            status: "published",
+            passage_profile: "general_ib",
+            estimated_minutes: 8,
+          },
+        },
+        {
+          id: "rq-draft",
+          reading_articles: {
+            status: "draft",
+            passage_profile: "ssat_passage",
+            estimated_minutes: 8,
+          },
+        },
+        {
+          id: "rq-archived",
+          reading_articles: {
+            status: "archived",
+            passage_profile: "toefl_passage",
+            estimated_minutes: 8,
+          },
+        },
+      ],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+    const refIds = body.items.map((item: { refId: string }) => item.refId);
+
+    expect(response.status).toBe(200);
+    expect(refIds).toContain("rq-ssat");
+    expect(refIds).not.toContain("rq-toefl");
+    expect(refIds).not.toContain("rq-ib");
+    expect(refIds).not.toContain("rq-draft");
+    expect(refIds).not.toContain("rq-archived");
+    const readingItem = body.items.find(
+      (item: { refId: string }) => item.refId === "rq-ssat"
+    );
+    expect(readingItem).toMatchObject({ kind: "reading", estimatedMinutes: 8 });
+    // The query itself pins the published + exam-profile filter.
+    expect(readingFilters.eqCalls).toContainEqual(["reading_articles.status", "published"]);
+    expect(readingFilters.inCalls).toContainEqual([
+      "reading_articles.passage_profile",
+      ["ssat_passage", "toefl_passage"],
+    ]);
+  });
+
+  it("SCEN-SESS-02: a TOEFL-only child with no due reviews receives TOEFL Reading", async () => {
+    const { client } = makeClient({
+      userId: "child-1",
+      child: { ...CHILD, prep_tracks: ["toefl"] },
+      reading: [
+        {
+          id: "rq-toefl-1",
+          reading_articles: {
+            status: "published",
+            passage_profile: "toefl_passage",
+            estimated_minutes: 10,
+          },
+        },
+        {
+          id: "rq-ssat-1",
+          reading_articles: {
+            status: "published",
+            passage_profile: "ssat_passage",
+            estimated_minutes: 10,
+          },
+        },
+      ],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+    const refIds = body.items.map((item: { refId: string }) => item.refId);
+
+    expect(response.status).toBe(200);
+    expect(refIds).toEqual(["rq-toefl-1"]);
+    expect(body.items[0]).toMatchObject({ kind: "reading" });
+  });
+
+  it("SCEN-SESS-03: the budget still caps the mix when Reading drills are present", async () => {
+    const { client } = makeClient({
+      userId: "child-1",
+      cards: Array.from({ length: 6 }, (_, n) => ({ id: `card-${n}` })),
+      mistakes: Array.from({ length: 6 }, (_, n) => ({ id: `mistake-${n}` })),
+      reading: Array.from({ length: 5 }, (_, n) => ({
+        id: `rq-${n}`,
+        reading_articles: {
+          status: "published",
+          passage_profile: "ssat_passage",
+          estimated_minutes: 6,
+        },
+      })),
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    // 6 vocab (6 min) + 6 re-drills (12 min) = 18 min; two 6-minute reading
+    // drills land exactly on the 30-minute budget and the loop stops there.
+    expect(body.totalMinutes).toBe(30);
+    expect(body.totalMinutes).toBeLessThanOrEqual(body.budgetMinutes);
+    expect(
+      body.items.filter((item: { kind: string }) => item.kind === "reading")
+    ).toHaveLength(2);
   });
 });

@@ -84,6 +84,14 @@ describe("skip and guessing flag scoring", () => {
     expect(attemptNetPoints(guessedWrong)).toBe(-0.25);
   });
 
+  it("SCEN-VAULT-18 (R0-2-2): a correctly answered Guessing Flag still enters the Mistake Vault", () => {
+    const guessedRight: ScoreableAttempt = { isCorrect: true, actionState: "flagged_guess" };
+
+    expect(isMistakeVaultEligible(guessedRight)).toBe(true);
+    // Net scoring is unchanged: the correct guess still earns the full point.
+    expect(attemptNetPoints(guessedRight)).toBe(1);
+  });
+
   it("SCEN-VERB-07: 8 correct, 4 incorrect, 2 skipped yields net 7.00 with raw accuracy", () => {
     const attempts: ScoreableAttempt[] = [
       ...Array.from({ length: 8 }, () => ({ isCorrect: true, actionState: "answered" as const })),

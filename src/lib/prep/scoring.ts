@@ -35,9 +35,17 @@ export function attemptNetPoints(attempt: ScoreableAttempt): number {
   return attempt.isCorrect ? 1 : -INCORRECT_PENALTY;
 }
 
-/** Skipped and incorrect attempts flow into the Mistake Vault. */
+/**
+ * Skipped, incorrect, and flagged-guess attempts flow into the Mistake Vault
+ * (ruling R0-2-2 / SCEN-VAULT-18): a correctly answered Guessing Flag is
+ * captured too, because the child marked their uncertainty.
+ */
 export function isMistakeVaultEligible(attempt: ScoreableAttempt): boolean {
-  return attempt.actionState === "skipped" || !attempt.isCorrect;
+  return (
+    attempt.actionState === "skipped" ||
+    attempt.actionState === "flagged_guess" ||
+    !attempt.isCorrect
+  );
 }
 
 export type SessionScore = {
