@@ -21,9 +21,21 @@ const supabaseState: {
   userId: string | null;
   questions: Array<{ id: string; correct_answer: string; explanation?: string }>;
   insertedAttempts: Array<Record<string, unknown>>;
+  sessionInsertError: { message: string } | null;
+  serviceInsertedAttempts: Array<Record<string, unknown>>;
+  serviceInsertError: { message: string } | null;
   parentRow: Record<string, unknown> | null;
   childRows: Record<string, Record<string, unknown>>;
-} = { userId: null, questions: [], insertedAttempts: [], parentRow: null, childRows: {} };
+} = {
+  userId: null,
+  questions: [],
+  insertedAttempts: [],
+  sessionInsertError: null,
+  serviceInsertedAttempts: [],
+  serviceInsertError: null,
+  parentRow: null,
+  childRows: {},
+};
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => {
@@ -53,7 +65,12 @@ vi.mock("@/lib/supabase/server", () => ({
       chain.maybeSingle = () =>
         Promise.resolve({ data: chain.__row ?? singleData[table] ?? null, error: null });
       chain.insert = (payload: Record<string, unknown>) => {
-        if (table === "reading_quiz_attempts") supabaseState.insertedAttempts.push(payload);
+        if (table === "reading_quiz_attempts") {
+          if (supabaseState.sessionInsertError) {
+            return Promise.resolve({ error: supabaseState.sessionInsertError });
+          }
+          supabaseState.insertedAttempts.push(payload);
+        }
         return Promise.resolve({ error: null });
       };
       chain.update = () => ({ eq: () => Promise.resolve({ error: null }) });
@@ -77,6 +94,24 @@ vi.mock("@/lib/supabase/server", () => ({
       from: (table: string) => makeChain(table),
     };
   },
+  // Trusted server path for parent submissions. Separate capture array so a
+  // test can assert the attempt went through the service client, not the
+  // session client (the RLS policy would deny a parent INSERT).
+  createServiceRoleClient: async () => ({
+    from: (table: string) => {
+      const chain: Record<string, unknown> = {};
+      chain.insert = (payload: Record<string, unknown>) => {
+        if (table === "reading_quiz_attempts") {
+          if (supabaseState.serviceInsertError) {
+            return Promise.resolve({ error: supabaseState.serviceInsertError });
+          }
+          supabaseState.serviceInsertedAttempts.push(payload);
+        }
+        return Promise.resolve({ error: null });
+      };
+      return chain;
+    },
+  }),
 }));
 
 import { POST } from "@/app/api/reading/quiz/submit/route";
@@ -98,6 +133,9 @@ beforeEach(() => {
     { id: "q2", correct_answer: "B" },
   ];
   supabaseState.insertedAttempts.length = 0;
+  supabaseState.sessionInsertError = null;
+  supabaseState.serviceInsertedAttempts.length = 0;
+  supabaseState.serviceInsertError = null;
   supabaseState.parentRow = null;
   supabaseState.childRows = {};
 });
@@ -129,7 +167,7 @@ describe("quiz submit ownership (risk: auth)", () => {
     expect(supabaseState.insertedAttempts).toHaveLength(0);
   });
 
-  it("a parent may submit for a child they own", async () => {
+  it("a parent may submit for a child they own, persisted through the trusted service client", async () => {
     supabaseState.userId = "parent-1";
     supabaseState.parentRow = { id: "parent-1" };
     supabaseState.childRows = { "child-A": { id: "child-A", parent_id: "parent-1" } };
@@ -140,8 +178,50 @@ describe("quiz submit ownership (risk: auth)", () => {
       answers: [{ questionId: "q1", selectedLabel: "A" }],
     });
     expect(res.status).toBe(200);
-    expect(supabaseState.insertedAttempts).toHaveLength(1);
-    expect(supabaseState.insertedAttempts[0].child_id).toBe("child-A");
+    // The attempt goes through createServiceRoleClient (the session client's
+    // INSERT would be denied by the child-self-only RLS policy in 030).
+    expect(supabaseState.serviceInsertedAttempts).toHaveLength(1);
+    expect(supabaseState.serviceInsertedAttempts[0].child_id).toBe("child-A");
+    expect(supabaseState.serviceInsertedAttempts[0].article_id).toBe("art-1");
+    // Nothing written through the session client.
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
+    const body = await res.json();
+    expect(body.score).toBe(1);
+  });
+
+  it("a service-client insert denial surfaces an explicit 500, never a success response", async () => {
+    supabaseState.userId = "parent-1";
+    supabaseState.parentRow = { id: "parent-1" };
+    supabaseState.childRows = { "child-A": { id: "child-A", parent_id: "parent-1" } };
+    supabaseState.serviceInsertError = { message: "new row violates row-level security policy" };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+    });
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toMatch(/Failed to save quiz attempt/);
+    expect(body.message).toContain("row-level security");
+    // Nothing was stored.
+    expect(supabaseState.serviceInsertedAttempts).toHaveLength(0);
+  });
+
+  it("a child self-submit insert failure also surfaces an explicit 500", async () => {
+    supabaseState.userId = "child-A";
+    // Force the session-client insert to fail (RLS denial, network, …).
+    supabaseState.sessionInsertError = { message: "insert denied" };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "A" }],
+    });
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toMatch(/Failed to save quiz attempt/);
+    expect(supabaseState.insertedAttempts).toHaveLength(0);
   });
 
   it("a foreign parent is 403 before any grading", async () => {

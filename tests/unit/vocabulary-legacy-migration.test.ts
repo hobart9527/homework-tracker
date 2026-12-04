@@ -139,6 +139,56 @@ describe("SCEN-VOC-14: legacy import is explicit", () => {
     expect(loadLegacyVocabulary()).toEqual(legacy);
   });
 
+  it("a rejected fetch is caught per word; later words still import", async () => {
+    const legacy = [
+      { word: "apple", language: "en", addedAt: "2026-01-01T00:00:00Z" },
+      { word: "banana", language: "en", addedAt: "2026-01-01T00:00:00Z" },
+      { word: "cherry", language: "en", addedAt: "2026-01-01T00:00:00Z" },
+    ];
+    seedLegacy(legacy);
+    const rawBefore = window.localStorage.getItem(LEGACY_VOCAB_STORAGE_KEY);
+
+    // First fetch rejects at the transport level (offline, CORS, …); later
+    // words must still be attempted and imported.
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.word === "apple") {
+        throw new TypeError("Failed to fetch");
+      }
+      return { ok: true, status: 200 } as Response;
+    });
+    const auth = { getSession: async () => ({ data: { session: { user: { id: "child-7" } } } }) };
+    const result = await importLegacyEnglishVocabulary(fetchImpl, auth);
+
+    // Every word was attempted despite the first rejection.
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    // Partial result kept: banana and cherry imported, apple failed.
+    expect(result.imported).toBe(2);
+    expect(result.failed).toEqual([{ word: "apple", status: 0 }]);
+    // Storage untouched.
+    expect(window.localStorage.getItem(LEGACY_VOCAB_STORAGE_KEY)).toBe(rawBefore);
+    expect(loadLegacyVocabulary()).toEqual(legacy);
+  });
+
+  it("all transports failing records every word as failed without throwing", async () => {
+    seedLegacy([
+      { word: "apple", language: "en", addedAt: "2026-01-01T00:00:00Z" },
+      { word: "banana", language: "en", addedAt: "2026-01-01T00:00:00Z" },
+    ]);
+
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    const auth = { getSession: async () => ({ data: { session: { user: { id: "child-7" } } } }) };
+    const result = await importLegacyEnglishVocabulary(fetchImpl, auth);
+
+    expect(result.imported).toBe(0);
+    expect(result.failed).toEqual([
+      { word: "apple", status: 0 },
+      { word: "banana", status: 0 },
+    ]);
+  });
+
   it("no English entries means no network call", async () => {
     seedLegacy([{ word: "苹果", language: "zh", addedAt: "2026-01-01T00:00:00Z" }]);
     const fetchImpl = vi.fn(async () => ({ ok: true }) as Response);

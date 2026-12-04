@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
   evaluateAutoLevel,
@@ -33,6 +33,10 @@ export async function POST(request: Request) {
   // route pattern, src/app/api/reading/stats/dashboard/route.ts:83-120):
   // a child may submit their own quiz; a parent may submit for a child they
   // own; anyone else is rejected before any grading or write.
+  // parentSubmission is remembered because the attempt INSERT below needs the
+  // trusted server path: the reading_quiz_attempts RLS policy (030) allows
+  // child-self inserts only, so a parent's session client would be denied.
+  let parentSubmission = false;
   if (childId !== session.user.id) {
     const { data: parentRow, error: parentErr } = await supabase
       .from("parents")
@@ -59,6 +63,7 @@ export async function POST(request: Request) {
     if (!childRow || (childRow as { parent_id?: string }).parent_id !== session.user.id) {
       return NextResponse.json({ error: "Not your child" }, { status: 403 });
     }
+    parentSubmission = true;
   }
 
   try {
@@ -87,21 +92,36 @@ export async function POST(request: Request) {
     const total = qList.length;
     const pointsEarned = total > 0 ? Math.round(BASE_READING_POINTS * (score / total)) : 0;
 
-    // Insert quiz attempt
-    const { error: attemptError } = await supabase
+    // Insert quiz attempt. A parent submission is persisted through the
+    // trusted service-role client scoped to the already-verified childId —
+    // the reading_quiz_attempts INSERT RLS policy (030) is child-self-only,
+    // so the parent's session client would be denied. The service client is
+    // created lazily so the child self-submit path keeps its previous
+    // behavior exactly. Any insert failure is surfaced as an explicit 5xx:
+    // a success response is never returned when the attempt was not stored.
+    const attemptRow = {
+      child_id: childId,
+      article_id: articleId,
+      assignment_id: assignmentId || null,
+      answers: gradedAnswers,
+      score,
+      total_questions: total,
+      time_spent_seconds: timeSpentSeconds || 0,
+    };
+    const attemptClient = parentSubmission ? await createServiceRoleClient() : supabase;
+    const { error: attemptError } = await attemptClient
       .from("reading_quiz_attempts")
-      .insert({
-        child_id: childId,
-        article_id: articleId,
-        assignment_id: assignmentId || null,
-        answers: gradedAnswers,
-        score,
-        total_questions: total,
-        time_spent_seconds: timeSpentSeconds || 0,
-      });
+      .insert(attemptRow);
 
     if (attemptError) {
       console.error("Failed to save quiz attempt:", attemptError);
+      return NextResponse.json(
+        {
+          error: "Failed to save quiz attempt",
+          message: attemptError.message,
+        },
+        { status: 500 }
+      );
     }
 
     // Update assignment status if applicable

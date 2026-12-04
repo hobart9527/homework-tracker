@@ -168,19 +168,26 @@ export async function importLegacyEnglishVocabulary(
 
   const failed: Array<{ word: string; status: number }> = [];
   for (const entry of payload) {
-    const response = await fetchImpl("/api/prep/vocab", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        buildVocabSaveBody(
-          { word: entry.word, articleId: entry.articleId, contextSentence: entry.contextSentence },
-          childId
-        )
-      ),
-    });
-    if (!response.ok) {
-      // Show errors per word (SCEN-READ-13); the collection stays usable.
-      failed.push({ word: entry.word, status: response.status });
+    try {
+      const response = await fetchImpl("/api/prep/vocab", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          buildVocabSaveBody(
+            { word: entry.word, articleId: entry.articleId, contextSentence: entry.contextSentence },
+            childId
+          )
+        ),
+      });
+      if (!response.ok) {
+        // Show errors per word (SCEN-READ-13); the collection stays usable.
+        failed.push({ word: entry.word, status: response.status });
+      }
+    } catch {
+      // Transport-level rejection (e.g. TypeError "Failed to fetch"): record
+      // this word as failed and continue with the remaining words so later
+      // entries still import and partial results are kept.
+      failed.push({ word: entry.word, status: 0 });
     }
   }
 
