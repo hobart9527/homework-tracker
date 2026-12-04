@@ -28,8 +28,8 @@ import type {
 } from "@/app/api/prep/parent-insights/route";
 import type {
   ParentScoreBand,
-  ScoreBandSection,
 } from "@/app/api/prep/score-band/route";
+import type { ScoreBandSection } from "@/lib/prep/score-band";
 
 export type {
   ParentPrepInsights,

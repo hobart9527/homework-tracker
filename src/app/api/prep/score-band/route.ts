@@ -399,6 +399,7 @@ export async function GET(request: Request) {
     generatedAt: now.toISOString(),
     windowDays: SCORE_BAND_WINDOW_DAYS,
     windowStart,
+    truncated,
     official: false,
     method: SCORE_BAND_METHOD,
     note: "估算区间来自最近 90 天的练习记录，仅供参考，不是官方分数。",
@@ -412,5 +413,5 @@ export async function GET(request: Request) {
     },
   };
 
-  return NextResponse.json({ ...band, truncated });
+  return NextResponse.json(band);
 }

@@ -177,6 +177,7 @@ gated("Prep RLS database probes", () => {
     "076_ssat_writing.sql",
     "077_toefl_writing.sql",
     "078_toefl_speaking.sql",
+    "079_prep_weekly_digest.sql",
   ];
   const migrationsDir = resolve(process.cwd(), "supabase/migrations");
 
@@ -1694,13 +1695,13 @@ gated("Prep RLS database probes", () => {
   // Idempotency
   // ---------------------------------------------------------------------
 
-  it("071-078 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
+  it("071-079 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
     const before = await schemaFingerprint();
     // 15 Prep policies (3 per child-owned/verbal table), 2 on quantitative items,
     // 4 on the listening tables, 6 on the SSAT writing tables, 6 on the TOEFL
-    // writing tables, 5 on the TOEFL speaking tables, plus the 4 existing
-    // policies on children.
-    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(42);
+    // writing tables, 5 on the TOEFL speaking tables, 1 on the digest ledger,
+    // plus the 4 existing policies on children.
+    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(43);
     expect(before.filter((line) => line.startsWith("function ")).length).toBe(6);
     expect(before.filter((line) => line.startsWith("trigger "))).toEqual([
       expect.stringContaining("trg_children_prep_config_parent_only"),
@@ -2449,5 +2450,93 @@ gated("Prep RLS database probes", () => {
       probe("UPDATE public.prep_toefl_speaking_submissions SET rubric = NULL WHERE id = $1::uuid", [SPEAK_B1])
     );
     expect(shape.error?.code).toBe("23514");
+  });
+
+  // -------------------------------------------------------------------------
+  // 079: weekly digest ledger privacy (SCEN-DIG-10/11)
+  // -------------------------------------------------------------------------
+
+  describe("the weekly digest ledger is service-role-only (079, SCEN-DIG-10)", () => {
+    const PROBE_WEEK = "2026-11-30";
+
+    it("denies anon and authenticated reads and writes while the service role writes", async () => {
+      // Control: the service role can claim a (parent, week) row.
+      const claimed = await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_weekly_digest_deliveries (parent_id, week_start, status) " +
+            "VALUES ($1::uuid, $2::date, 'sending') RETURNING id, status",
+          [PARENT_A, PROBE_WEEK]
+        )
+      );
+      expect(claimed.error).toBeNull();
+      expect(claimed.rows[0]).toMatchObject({ status: "sending" });
+
+      // No client role may read the ledger.
+      for (const principal of ["anon", "parentA", "childA1"] as const) {
+        const read = await withPrincipal(principal, (_sql, probe) =>
+          probe("SELECT id FROM public.prep_weekly_digest_deliveries")
+        );
+        expect(read.error?.code, principal).toBe("42501");
+      }
+
+      // No client role may write it, even for its own household.
+      for (const principal of ["parentA", "childA1"] as const) {
+        const write = await withPrincipal(principal, (_sql, probe) =>
+          probe(
+            "INSERT INTO public.prep_weekly_digest_deliveries (parent_id, week_start, status) " +
+              "VALUES ($1::uuid, $2::date, 'sending')",
+            [PARENT_A, "2026-12-07"]
+          )
+        );
+        expect(write.error?.code, principal).toBe("42501");
+      }
+
+      // The per-parent/week claim is enforced by the unique constraint.
+      const duplicate = await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_weekly_digest_deliveries (parent_id, week_start, status) " +
+            "VALUES ($1::uuid, $2::date, 'sending')",
+          [PARENT_A, PROBE_WEEK]
+        )
+      );
+      expect(duplicate.error?.code).toBe("23505");
+    });
+
+    it("enforces the status and bounded-error checks (SCEN-DIG-11)", async () => {
+      await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_weekly_digest_deliveries (parent_id, week_start, status) " +
+            "VALUES ($1::uuid, $2::date, 'sending')",
+          [PARENT_B, PROBE_WEEK]
+        )
+      );
+
+      const badStatus = await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "UPDATE public.prep_weekly_digest_deliveries SET status = 'sending-ish' WHERE parent_id = $1::uuid",
+          [PARENT_B]
+        )
+      );
+      expect(badStatus.error?.code).toBe("23514");
+
+      const hugeError = await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "UPDATE public.prep_weekly_digest_deliveries SET status = 'failed', error = repeat('x', 1001) " +
+            "WHERE parent_id = $1::uuid",
+          [PARENT_B]
+        )
+      );
+      expect(hugeError.error?.code).toBe("23514");
+
+      const bounded = await withPrincipal("service", (_sql, probe) =>
+        probe(
+          "UPDATE public.prep_weekly_digest_deliveries SET status = 'failed', error = repeat('x', 1000) " +
+            "WHERE parent_id = $1::uuid RETURNING status, length(error) AS error_length",
+          [PARENT_B]
+        )
+      );
+      expect(bounded.error).toBeNull();
+      expect(bounded.rows[0]).toMatchObject({ status: "failed", error_length: 1000 });
+    });
   });
 });
