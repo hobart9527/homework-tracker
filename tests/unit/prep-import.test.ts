@@ -123,6 +123,18 @@ describe("parseMistakeCsv", () => {
     expect(items).toHaveLength(1);
     expect(items[0].customSnapshot).toMatchObject({ word: "abate" });
   });
+
+  it("a quote opened inside an unquoted field is a line-numbered error and produces no item", () => {
+    const { items, errors } = parseMistakeCsv(
+      'word,abate,to "lessen"\nword,tenacious,holding fast'
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0].customSnapshot).toMatchObject({ word: "tenacious" });
+    expect(errors).toEqual([
+      { line: 1, reason: "misplaced quote: quote opened inside an unquoted field" },
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -610,6 +622,83 @@ describe("POST /api/prep/import/batch", () => {
     expect(response.status).toBe(500);
     const body = await response.json();
     expect(body.error).toContain("returned no result");
+  });
+
+  it("an RPC result of {inserted:0} without an errors array is an explicit 500", async () => {
+    const { supabase, rpc } = makeParentSupabase({
+      rpcOverride: async () => ({ data: { inserted: 0 }, error: null }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toContain("returned no result");
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("an RPC result whose errors is not an array is an explicit 500", async () => {
+    const { supabase } = makeParentSupabase({
+      rpcOverride: async () => ({ data: { inserted: 0, errors: "invalid" }, error: null }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toContain("returned no result");
+  });
+
+  it("an RPC result whose error entries lack index/reason is an explicit 500", async () => {
+    const { supabase } = makeParentSupabase({
+      rpcOverride: async () => ({ data: { inserted: 0, errors: [{}] }, error: null }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toContain("returned no result");
+  });
+
+  it("a well-formed contract result still returns inserted count and per-row errors", async () => {
+    const { supabase } = makeParentSupabase({
+      rpcOverride: async () => ({
+        data: { inserted: 1, errors: [{ index: 0, reason: "customSnapshot must be a JSON object" }] },
+        error: null,
+      }),
+    });
+    createClientMock.mockResolvedValue(supabase);
+
+    const response = await batchPOST(
+      jsonRequest("http://localhost/api/prep/import/batch", {
+        childId: "child-1",
+        text: "word,abate,to lessen",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.inserted).toBe(1);
+    expect(body.errors).toEqual([{ index: 0, reason: "customSnapshot must be a JSON object" }]);
   });
 });
 

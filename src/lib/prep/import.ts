@@ -74,6 +74,8 @@ export function splitCsvLine(
   let current = "";
   let inQuotes = false;
   let closedQuote = false;
+  /** Non-whitespace seen in the current unquoted field before an opening quote. */
+  let unquotedPrefix = "";
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (inQuotes) {
@@ -92,16 +94,23 @@ export function splitCsvLine(
       if (closedQuote) {
         return { ok: false, reason: "misplaced quote: characters after a closing quote" };
       }
+      if (unquotedPrefix.trim() !== "") {
+        // A quote opened inside an unquoted field (`to "lessen"`) is ambiguous
+        // — reject rather than silently slicing the field.
+        return { ok: false, reason: "misplaced quote: quote opened inside an unquoted field" };
+      }
       inQuotes = true;
     } else if (ch === ",") {
       fields.push(current);
       current = "";
       closedQuote = false;
+      unquotedPrefix = "";
     } else if (closedQuote && ch !== " " && ch !== "\t") {
       // Only whitespace may follow a closing quote before the next comma.
       return { ok: false, reason: "misplaced quote: characters after a closing quote" };
     } else {
       current += ch;
+      unquotedPrefix += ch;
     }
   }
   if (inQuotes) {

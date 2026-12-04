@@ -135,11 +135,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: mapped.error }, { status: mapped.status });
     }
     // A missing or malformed result can never mean "zero inserted": that would
-    // report failure as success, so it surfaces as an explicit 500.
+    // report failure as success, so it surfaces as an explicit 500. The result
+    // must match the MistakeImportResult contract exactly.
     if (
       !data ||
       typeof data !== "object" ||
-      typeof (data as { inserted?: unknown }).inserted !== "number"
+      typeof (data as { inserted?: unknown }).inserted !== "number" ||
+      !Array.isArray((data as { errors?: unknown }).errors) ||
+      !(data as { errors: unknown[] }).errors.every(
+        (entry): entry is { index: number; reason: string } =>
+          entry != null &&
+          typeof entry === "object" &&
+          typeof (entry as { index?: unknown }).index === "number" &&
+          typeof (entry as { reason?: unknown }).reason === "string"
+      )
     ) {
       return NextResponse.json(
         { error: "prep_import_mistakes returned no result" },
@@ -147,12 +156,8 @@ export async function POST(request: Request) {
       );
     }
     inserted = data.inserted;
-    if (Array.isArray(data?.errors)) {
-      for (const entry of data.errors) {
-        if (entry && typeof entry.index === "number" && typeof entry.reason === "string") {
-          rpcErrors.push({ index: entry.index, reason: entry.reason });
-        }
-      }
+    for (const entry of data.errors) {
+      rpcErrors.push({ index: entry.index, reason: entry.reason });
     }
   }
 
