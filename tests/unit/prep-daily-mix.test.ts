@@ -372,6 +372,40 @@ describe("daily mix route", () => {
     expect(body.items[0]).toMatchObject({ kind: "reading" });
   });
 
+  it("SCEN-SESS-02: Reading still appears when Verbal items alone could fill the budget", async () => {
+    const { client } = makeClient({
+      userId: "child-1",
+      items: Array.from({ length: 40 }, (_, n) => ({
+        id: `verbal-${n}`,
+        item_type: "synonym",
+        status: "published",
+        parent_id: null,
+      })),
+      reading: Array.from({ length: 5 }, (_, n) => ({
+        id: `rq-${n}`,
+        reading_articles: {
+          status: "published",
+          passage_profile: "ssat_passage",
+          estimated_minutes: 8,
+        },
+      })),
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+    const kinds = body.items.map((item: { kind: string }) => item.kind);
+
+    expect(response.status).toBe(200);
+    // Round-robin: the 40-item Verbal list cannot starve the Reading drills.
+    expect(kinds).toContain("reading");
+    expect(kinds[0]).toBe("verbal");
+    expect(kinds[1]).toBe("reading");
+    expect(body.totalMinutes).toBeGreaterThan(0);
+  });
+
   it("SCEN-SESS-03: the budget still caps the mix when Reading drills are present", async () => {
     const { client } = makeClient({
       userId: "child-1",

@@ -142,7 +142,7 @@ export async function GET(request: Request) {
     budgetMinutes,
     dueVocab: (dueCards ?? []).map((card) => ({ cardId: card.id })),
     dueMistakes: (dueMistakes ?? []).map((mistake) => ({ mistakeId: mistake.id })),
-    candidates: [...candidates, ...readingCandidates],
+    candidates: interleaveTargetedCandidates(candidates, readingCandidates),
     tracks: config.prepTracks,
     householdParentId: child.parent_id,
   });
@@ -153,4 +153,26 @@ export async function GET(request: Request) {
     totalMinutes: mix.totalMinutes,
     items: mix.items,
   });
+}
+
+/**
+ * Deterministic round-robin over the targeted drill lists. Appending all
+ * Verbal items before Reading would let a large Verbal list consume the whole
+ * budget, so Verbal and Reading alternate before the budget loop runs.
+ */
+function interleaveTargetedCandidates(
+  verbal: DailyMixCandidate[],
+  reading: DailyMixCandidate[]
+): DailyMixCandidate[] {
+  const interleaved: DailyMixCandidate[] = [];
+  const length = Math.max(verbal.length, reading.length);
+  for (let i = 0; i < length; i += 1) {
+    if (i < verbal.length) {
+      interleaved.push(verbal[i]);
+    }
+    if (i < reading.length) {
+      interleaved.push(reading[i]);
+    }
+  }
+  return interleaved;
 }

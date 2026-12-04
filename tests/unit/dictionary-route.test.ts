@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const createClientMock = vi.hoisted(() => vi.fn());
 const lookupChineseWordMock = vi.hoisted(() => vi.fn());
 const providerCreateMock = vi.hoisted(() => vi.fn());
+const openaiCtorMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: createClientMock,
@@ -13,6 +14,11 @@ vi.mock("@/lib/reading/dictionary-cccedict", () => ({
 vi.mock("openai", () => ({
   default: class MockOpenAI {
     chat = { completions: { create: providerCreateMock } };
+    constructor(...args: unknown[]) {
+      // The provider client is cached module-wide, so every construction is
+      // recorded once and assertions inspect that single config.
+      openaiCtorMock(...args);
+    }
   },
 }));
 
@@ -230,6 +236,43 @@ describe("English fallback provider", () => {
       expect(response.status).toBe(404);
       expect(body.found).toBe(false);
     }
+  });
+});
+
+describe("provider configuration", () => {
+  beforeEach(() => {
+    createClientMock.mockReset();
+    providerCreateMock.mockReset();
+    providerCreateMock.mockRejectedValue(new Error("provider timeout"));
+  });
+
+  it("constructs the provider client with a bounded timeout, no retries, and strict JSON", async () => {
+    createClientMock.mockResolvedValue(authClient("child-1"));
+
+    await GET(request("word=flibbertigibbet&lang=en"));
+
+    // Client is cached module-wide; the recorded construction is the single
+    // config the fallback uses for every lookup.
+    expect(openaiCtorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 8000, maxRetries: 0 })
+    );
+    expect(providerCreateMock).toHaveBeenCalled();
+    const requestArgs = providerCreateMock.mock.calls[0][0];
+    expect(requestArgs.response_format).toEqual({ type: "json_object" });
+  });
+
+  it("a provider timeout returns the explicit not-found path, never a fabricated entry", async () => {
+    createClientMock.mockResolvedValue(authClient("child-1"));
+
+    const response = await GET(request("word=flibbertigibbet&lang=en"));
+    const body = await response.json();
+
+    expect(response.status).toBe(404);
+    expect(body.found).toBe(false);
+    expect(body.error).toBeTruthy();
+    expect(body.definitionEn).toBeUndefined();
+    expect(body.phonetic).toBeUndefined();
+    expect(body.saved).toBeUndefined();
   });
 });
 
