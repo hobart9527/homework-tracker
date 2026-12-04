@@ -6,7 +6,7 @@ Delivers TOEFL Listening practice with academic lecture audio synthesized throug
 
 ### Requirement: Lecture audio lifecycle
 
-The system SHALL prepare lecture audio lazily through the trusted server. A lecture without audio SHALL be synthesized with English Azure TTS, uploaded to the `reading-audios` bucket at `audio/listening/<lectureId>.mp3`, and marked `published`; when the TTS key is absent the lecture SHALL become `audio_unavailable` with an explicit state, never a fake or silent success. Preparation SHALL be idempotent.
+The system SHALL prepare lecture audio lazily through the trusted server. A lecture without audio SHALL be claimed through an atomic database status transition (`preparing`), synthesized with English Azure TTS, uploaded to the `reading-audios` bucket at `audio/listening/<lectureId>.mp3`, and marked `published` only while it still holds the claim; when the TTS key is absent the lecture SHALL become `audio_unavailable` with an explicit state, never a fake or silent success. Failure transitions SHALL be guarded so they cannot overwrite a published lecture, and `audio_unavailable` SHALL remain retryable on a later request. Preparation SHALL be idempotent under concurrency.
 
 #### Scenario: SCEN-LIST-01 Audio prepared and published
 - **WHEN** an eligible child opens a draft lecture without audio
@@ -19,8 +19,23 @@ The system SHALL prepare lecture audio lazily through the trusted server. A lect
 - **Verify:** npx vitest run tests/unit/prep-listening-route.test.ts
 
 #### Scenario: SCEN-LIST-03 Preparation is idempotent
-- **WHEN** preparation is requested twice for the same lecture
-- **THEN** at most one upload and one synthesis occur, and both calls return the same stored audio URL and questions
+- **WHEN** preparation is requested twice for the same lecture, including two concurrent requests
+- **THEN** at most one synthesis and one upload occur, and both calls return the same stored audio URL and questions
+- **Verify:** npx vitest run tests/unit/prep-listening-route.test.ts
+
+#### Scenario: SCEN-LIST-22 Concurrent preparation serializes on a database claim
+- **WHEN** two prepare requests race for the same lecture without audio
+- **THEN** exactly one claims the lecture through an atomic status transition, the other observes the claim or the published result, and only one synthesis/upload runs
+- **Verify:** npx vitest run tests/unit/prep-listening-route.test.ts
+
+#### Scenario: SCEN-LIST-23 A failed request cannot overwrite a published lecture
+- **WHEN** one request publishes a lecture while a slower concurrent request fails
+- **THEN** the failure transition is guarded by the claim state and the already-published lecture stays published
+- **Verify:** npx vitest run tests/unit/prep-listening-route.test.ts
+
+#### Scenario: SCEN-LIST-24 Audio failure recovers
+- **WHEN** a lecture is `audio_unavailable` and a later request finds a configured key or a working network
+- **THEN** preparation is retried, the lecture can become published, and no manual database edit is required
 - **Verify:** npx vitest run tests/unit/prep-listening-route.test.ts
 
 #### Scenario: SCEN-LIST-04 English synthesis uses the existing TTS owner

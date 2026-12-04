@@ -21,7 +21,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Write scope: `src/lib/prep/contracts.ts`, `src/lib/prep/daily-mix.ts`, `src/app/api/prep/listening/**`, `src/app/api/prep/sessions/complete/route.ts`, `src/app/api/prep/parent-insights/route.ts`, `tests/unit/prep-listening-route.test.ts`, `tests/unit/prep-daily-mix.test.ts`, `tests/unit/prep-parent-insights-route.test.ts`
   - Entry: `src/app/api/prep/listening/route.ts`
   - Verify with: `npx vitest run tests/unit/prep-listening-route.test.ts tests/unit/prep-daily-mix.test.ts tests/unit/prep-parent-insights-route.test.ts`
-  - Scenarios: SCEN-LIST-01, SCEN-LIST-02, SCEN-LIST-03, SCEN-LIST-08, SCEN-LIST-09, SCEN-LIST-10, SCEN-LIST-14, SCEN-LIST-15, SCEN-LIST-16, SCEN-LIST-20, SCEN-SESS-01, SCEN-SESS-02, SCEN-SESS-03
+  - Scenarios: SCEN-LIST-01, SCEN-LIST-02, SCEN-LIST-03, SCEN-LIST-08, SCEN-LIST-09, SCEN-LIST-10, SCEN-LIST-14, SCEN-LIST-15, SCEN-LIST-16, SCEN-LIST-20, SCEN-LIST-22, SCEN-LIST-23, SCEN-LIST-24, SCEN-SESS-01, SCEN-SESS-02, SCEN-SESS-03
 
 - [x] 4.1 T-04 Child listening drill UI and entry
   - Depends on: T-03

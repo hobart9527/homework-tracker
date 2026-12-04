@@ -57,3 +57,14 @@ type CompletePrepSessionResult = { status: "completed" | "already_completed"; se
 `supabase/migrations/075_toefl_listening_lab.sql`, additive and idempotent: create both tables with RLS and column grants; seed lectures/questions with fixed ids and `ON CONFLICT DO NOTHING`; extend the domain CHECK constraints; replace `complete_prep_session` with the listening branch, keeping all earlier branches and grants.
 
 Rollback: drop the two new tables, restore the constraints without `listening`, and restore the 074 function body. No production apply in this change.
+
+## Review amendment (claimed preparation)
+
+The first delivery prepared audio without cross-request coordination: two requests could both synthesize/upload, and a slow failure could overwrite a lecture another request had just published. Preparation now takes an atomic claim on the lecture row:
+
+1. `UPDATE prep_listening_lectures SET status = 'preparing' WHERE id = ? AND audio_url IS NULL AND status IN ('draft','audio_unavailable') RETURNING id`. Exactly one request wins.
+2. A loser re-reads the row: `published` returns the stored audio and questions; `preparing` returns an explicit `preparing` state for a short client retry; otherwise it may attempt the claim again only if the row is retryable.
+3. Success publishes with `UPDATE ... WHERE id = ? AND status = 'preparing'`, so a lost claim cannot overwrite newer state.
+4. Failure sets `audio_unavailable` through the same guard. The status stays retryable, so a restored key or transient network error recovers on a later request without a manual database edit.
+
+The status CHECK gains `preparing`. RLS still exposes only `published` rows to authenticated readers. This is a database-claim mechanism, not a new service.
