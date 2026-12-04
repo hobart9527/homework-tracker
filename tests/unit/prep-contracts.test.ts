@@ -155,7 +155,7 @@ const request: C.CompletePrepSessionInput = {
   ],
   vocabUpdates: [{ cardId: "v", expectedRevision: 3, nextState: state }],
 };
-const result: C.CompletePrepSessionResult = { status: "completed", sessionId: "s", rawScore: 1, netScore: 0.75, correct: 1, incorrect: 1, skipped: 1, attempts: 3, vocabApplied: 1 };
+const result: C.CompletePrepSessionResult = { status: "completed", sessionId: "s", rawScore: 1, netScore: 0.75, correct: 1, incorrect: 1, skipped: 1, attempts: 3, vocabApplied: 1, items: [{ itemRefId: "i", domain: "verbal_synonym", isCorrect: true, actionState: "answered", explanation: null }] };
 const payload: C.VocabCardPayload = { definitionEn: "able to recover", rootsAffixes: { roots: ["re-"] }, synonyms: ["tough"], vocabTier: "tier_2" };
 const item: C.MistakeImportItem = { domain: "reading", customSnapshot: { stem: "Why did the author…", options: ["A", "B"] } };
 const imported: C.MistakeImportResult = { inserted: 1, errors: [{ index: 0, reason: "customSnapshot must be a JSON object" }] };
@@ -172,7 +172,7 @@ import * as C from "@/lib/prep/contracts";
 const answer: C.CompletePrepSessionInput["answers"][number] = { itemRefId: "i", domain: "verbal_synonym", selectedAnswer: "brave", actionState: "answered", timeSpentMs: 12000 };
 const state: C.SrsState = { schemaVersion: 1, revision: 4, intervalDays: 3, ease: 2.6, reps: 1, lapses: 0, dueAt: "2026-12-05T00:00:00Z", lastReviewedAt: null };
 const input: C.CompletePrepSessionInput = { sessionId: "s", childId: "c", durationSeconds: 600, answers: [answer], vocabUpdates: [] };
-const result: C.CompletePrepSessionResult = { status: "completed", sessionId: "s", rawScore: 2, netScore: 1.5, correct: 2, incorrect: 2, skipped: 1, attempts: 5, vocabApplied: 1 };
+const result: C.CompletePrepSessionResult = { status: "completed", sessionId: "s", rawScore: 2, netScore: 1.5, correct: 2, incorrect: 2, skipped: 1, attempts: 5, vocabApplied: 1, items: [{ itemRefId: "i", domain: "verbal_synonym", isCorrect: false, actionState: "answered", explanation: null }] };
 `;
 
   const REJECTED = `

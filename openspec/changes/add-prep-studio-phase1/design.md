@@ -70,7 +70,7 @@ complete_prep_session(
   p_duration_seconds integer,
   p_answers jsonb,        -- [{ itemRefId, domain, selectedAnswer, actionState, timeSpentMs }]
   p_vocab_updates jsonb   -- server-computed [{ cardId, expectedRevision, nextState }]
-) returns jsonb           -- { status, sessionId, rawScore, netScore, correct, incorrect, skipped, attempts, vocabApplied }
+) returns jsonb           -- { status, sessionId, rawScore, netScore, correct, incorrect, skipped, attempts, vocabApplied, items: [{ itemRefId, domain, isCorrect, actionState, explanation }] }
 
 -- server-only:
 REVOKE EXECUTE ON FUNCTION complete_prep_session(uuid, uuid, integer, jsonb, jsonb) FROM authenticated, anon;
@@ -92,8 +92,10 @@ type PrepDomain = "verbal_synonym" | "verbal_analogy" | "reading";
 type PrepActionState = "answered" | "skipped" | "flagged_guess";
 type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease: number; reps: number; lapses: number; dueAt: string; lastReviewedAt: string | null };
 type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };
-type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number };
+type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number; items: Array<{ itemRefId: string; domain: PrepDomain; isCorrect: boolean; actionState: PrepActionState; explanation: string | null }> };
 ```
+
+Ruling PREP5-1 extended the result with the per-attempt `items` review array: after grading, each stored attempt carries the graded item's stored `explanation` (reading: `reading_questions.explanation`; verbal: `prep_verbal_items.explanation`), or `null` when absent. A replay rebuilds the same stored array. The pre-submission item listing still carries no answer keys, correctness, or explanations.
 
 The SRS transition is computed by `src/lib/prep/srs.ts` (authoritative algorithm, pure and unit-tested) and applied by the RPC only if `srs_state->>'revision'` equals `expectedRevision`; the RPC increments the revision in the same update. A stale revision raises `PREP_SRS_CONFLICT:<cardId>` and rolls back the whole completion. The handler re-reads the card and retries the whole idempotent completion at most three times, then returns `409` with the conflict. Attempts are protected by `UNIQUE(session_id, domain, item_ref_id)`, so retries cannot duplicate rows.
 
