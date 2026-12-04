@@ -7,7 +7,12 @@
  */
 import type { PrepTrack } from "./activation";
 
-export type DailyMixKind = "vocab_review" | "mistake_redrill" | "verbal" | "reading";
+export type DailyMixKind =
+  | "vocab_review"
+  | "mistake_redrill"
+  | "verbal"
+  | "reading"
+  | "quantitative";
 
 export const VOCAB_REVIEW_MINUTES = 1;
 export const MISTAKE_REDRILL_MINUTES = 2;
@@ -23,7 +28,7 @@ export type DueMistakeRedrill = {
 };
 
 export type DailyMixCandidate = {
-  kind: "verbal" | "reading";
+  kind: "verbal" | "reading" | "quantitative";
   refId: string;
   estimatedMinutes: number;
   /** Content track; items whose track is not enabled are excluded. */

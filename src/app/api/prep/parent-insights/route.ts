@@ -80,6 +80,18 @@ export type VocabSeriesPoint = {
   masteryRate: number | null;
 };
 
+export type QuantitativeAccuracyRow = {
+  /** Stable key: `quantitative:<content domain>`. */
+  key: string;
+  /** The item's content domain: arithmetic, algebra, geometry, data_probability, word_problem. */
+  domain: string;
+  correct: number;
+  incorrect: number;
+  skipped: number;
+  /** correct / (correct + incorrect), rounded to 4dp; null when nothing was answered. */
+  accuracy: number | null;
+};
+
 export type ParentPrepInsights = {
   childId: string;
   generatedAt: string;
@@ -93,6 +105,16 @@ export type ParentPrepInsights = {
     readingScope: "exam_passages";
     rows: QuestionTypeInsightRow[];
     /** Reading attempts whose question type could not be resolved. */
+    unclassified: number;
+  };
+  /**
+   * Quantitative accuracy by content domain. The group is always present; a
+   * child with no quantitative attempts gets an empty row list, never an error
+   * (SCEN-QS-21). Existing groups keep their shape.
+   */
+  quantitative: {
+    rows: QuantitativeAccuracyRow[];
+    /** Quantitative attempts whose item row could not be resolved. */
     unclassified: number;
   };
   vocabulary: {
@@ -547,6 +569,80 @@ export async function GET(request: Request) {
     );
 
   // -------------------------------------------------------------------------
+  // Quantitative accuracy by content domain (SCEN-QS-20/21). The attempt
+  // domain is the protocol value `quantitative`; the item row owns the content
+  // domain. Answer keys and explanations are never selected.
+  // -------------------------------------------------------------------------
+
+  const QUANTITATIVE_DOMAIN_ORDER = [
+    "arithmetic",
+    "algebra",
+    "geometry",
+    "data_probability",
+    "word_problem",
+  ];
+  const quantitativeIds = [
+    ...new Set(
+      prepAttempts
+        .filter((row) => row.domain === "quantitative")
+        .map((row) => row.item_ref_id)
+    ),
+  ];
+  const quantitativeDomainById = new Map<string, string>();
+  for (let i = 0; i < quantitativeIds.length; i += 100) {
+    const chunk = quantitativeIds.slice(i, i + 100);
+    const { data: items, error: itemsError } = await supabase
+      .from("prep_quantitative_items")
+      .select("id, domain")
+      .in("id", chunk);
+    if (itemsError) {
+      return NextResponse.json({ error: itemsError.message }, { status: 500 });
+    }
+    for (const item of items ?? []) {
+      quantitativeDomainById.set(item.id, item.domain);
+    }
+  }
+
+  const quantitativeBuckets = new Map<string, ScoreableAttempt[]>();
+  let quantitativeUnclassified = 0;
+  for (const row of prepAttempts) {
+    if (row.domain !== "quantitative") continue;
+    const contentDomain = quantitativeDomainById.get(row.item_ref_id);
+    if (!contentDomain) {
+      quantitativeUnclassified += 1;
+      continue;
+    }
+    const bucket = quantitativeBuckets.get(contentDomain) ?? [];
+    bucket.push({
+      isCorrect: row.is_correct === true,
+      actionState: row.action_state as PrepActionState,
+    });
+    quantitativeBuckets.set(contentDomain, bucket);
+  }
+
+  const quantitativeRows: QuantitativeAccuracyRow[] = [
+    ...quantitativeBuckets.entries(),
+  ]
+    .map(([domain, attempts]) => {
+      const score = scoreAttempts(attempts);
+      const answered = score.correct + score.incorrect;
+      return {
+        key: `quantitative:${domain}`,
+        domain,
+        correct: score.correct,
+        incorrect: score.incorrect,
+        skipped: score.skipped,
+        accuracy: answered === 0 ? null : roundTo(score.rawAccuracy, 4),
+      };
+    })
+    .sort(
+      (a, b) =>
+        QUANTITATIVE_DOMAIN_ORDER.indexOf(a.domain) -
+          QUANTITATIVE_DOMAIN_ORDER.indexOf(b.domain) ||
+        a.domain.localeCompare(b.domain)
+    );
+
+  // -------------------------------------------------------------------------
   // Skip vs Guess net-score impact (prep_item_attempts, this window).
   // -------------------------------------------------------------------------
 
@@ -628,6 +724,10 @@ export async function GET(request: Request) {
       readingScope: "exam_passages",
       rows: questionTypeRows,
       unclassified,
+    },
+    quantitative: {
+      rows: quantitativeRows,
+      unclassified: quantitativeUnclassified,
     },
     vocabulary: {
       tier: "tier_2",

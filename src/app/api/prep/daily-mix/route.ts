@@ -99,6 +99,20 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: readingError.message }, { status: 500 });
   }
 
+  // Quantitative drills are SSAT content. A TOEFL-only child never reaches the
+  // table, so no quantitative item can enter that mix (SCEN-QS-15).
+  let quantitativeItems: Array<{ id: string }> = [];
+  if (config.prepTracks.includes("ssat")) {
+    const { data, error } = await supabase
+      .from("prep_quantitative_items")
+      .select("id")
+      .eq("status", "published");
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    quantitativeItems = data ?? [];
+  }
+
   // Verbal drills are SSAT content; the track filter keeps them out of a
   // TOEFL-only mix.
   const candidates: DailyMixCandidate[] = (verbalItems ?? []).map((item) => ({
@@ -138,11 +152,26 @@ export async function GET(request: Request) {
     }
   );
 
+  const quantitativeCandidates: DailyMixCandidate[] = quantitativeItems.map(
+    (item) => ({
+      kind: "quantitative",
+      refId: item.id,
+      estimatedMinutes: 2,
+      track: "ssat",
+      status: "published",
+      parentId: null,
+    })
+  );
+
   const mix = assembleDailyMix({
     budgetMinutes,
     dueVocab: (dueCards ?? []).map((card) => ({ cardId: card.id })),
     dueMistakes: (dueMistakes ?? []).map((mistake) => ({ mistakeId: mistake.id })),
-    candidates: interleaveTargetedCandidates(candidates, readingCandidates),
+    candidates: interleaveTargetedCandidates(
+      candidates,
+      readingCandidates,
+      quantitativeCandidates
+    ),
     tracks: config.prepTracks,
     householdParentId: child.parent_id,
   });
@@ -158,20 +187,19 @@ export async function GET(request: Request) {
 /**
  * Deterministic round-robin over the targeted drill lists. Appending all
  * Verbal items before Reading would let a large Verbal list consume the whole
- * budget, so Verbal and Reading alternate before the budget loop runs.
+ * budget, so the lists alternate before the budget loop runs. A new list joins
+ * the rotation only when the child's track produced candidates for it.
  */
 function interleaveTargetedCandidates(
-  verbal: DailyMixCandidate[],
-  reading: DailyMixCandidate[]
+  ...lists: DailyMixCandidate[][]
 ): DailyMixCandidate[] {
   const interleaved: DailyMixCandidate[] = [];
-  const length = Math.max(verbal.length, reading.length);
+  const length = Math.max(...lists.map((list) => list.length));
   for (let i = 0; i < length; i += 1) {
-    if (i < verbal.length) {
-      interleaved.push(verbal[i]);
-    }
-    if (i < reading.length) {
-      interleaved.push(reading[i]);
+    for (const list of lists) {
+      if (i < list.length) {
+        interleaved.push(list[i]);
+      }
     }
   }
   return interleaved;

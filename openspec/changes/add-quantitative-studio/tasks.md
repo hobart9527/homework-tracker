@@ -9,7 +9,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   Verify with: `npx vitest run tests/unit/prep-quantitative-templates.test.ts tests/unit/prep-quantitative-completion.test.ts && npx tsc --noEmit`
   Scenarios: SCEN-QS-01, SCEN-QS-02, SCEN-QS-03, SCEN-QS-04, SCEN-QS-05, SCEN-QS-06, SCEN-QS-07, SCEN-QS-11, SCEN-QS-12, SCEN-QS-13, SCEN-QS-22
 
-- [ ] 2.1 T-02 Server routes and Daily Mix integration
+- [x] 2.1 T-02 Server routes and Daily Mix integration
   Depends on: T-01
   Write scope: `src/lib/prep/contracts.ts`, `src/lib/prep/session.ts`, `src/lib/prep/daily-mix.ts`, `src/app/api/prep/quantitative/route.ts`, `src/app/api/prep/sessions/complete/route.ts`, `src/app/api/prep/parent-insights/route.ts`, `tests/unit/prep-quantitative-route.test.ts`, `tests/unit/prep-daily-mix.test.ts`, `tests/unit/prep-session-checkin.test.ts`, `tests/unit/prep-parent-insights-route.test.ts`
   Entry: `src/app/api/prep/quantitative/route.ts`

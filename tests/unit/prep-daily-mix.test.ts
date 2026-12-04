@@ -157,11 +157,13 @@ describe("daily mix route", () => {
     mistakes?: Array<{ id: string }>;
     items?: Array<{ id: string; item_type: string; status: string; parent_id: string | null }>;
     reading?: ReadingRow[];
+    quantitative?: Array<{ id: string }>;
   }) {
     const readingFilters: { eqCalls: Array<[string, unknown]>; inCalls: Array<[string, unknown]> } = {
       eqCalls: [],
       inCalls: [],
     };
+    const calls = { quantitative: 0 };
     const client = {
       auth: {
         getSession: vi.fn().mockResolvedValue({
@@ -183,6 +185,10 @@ describe("daily mix route", () => {
         if (name === "prep_verbal_items") {
           return table({ data: options.items ?? [], error: null }).builder;
         }
+        if (name === "prep_quantitative_items") {
+          calls.quantitative += 1;
+          return table({ data: options.quantitative ?? [], error: null }).builder;
+        }
         if (name === "reading_questions") {
           const t = table({ data: options.reading ?? [], error: null });
           readingFilters.eqCalls = t.eqCalls;
@@ -192,7 +198,7 @@ describe("daily mix route", () => {
         throw new Error(`unexpected table ${name}`);
       }),
     };
-    return { client, readingFilters };
+    return { client, readingFilters, calls };
   }
 
   function get(url: string, client: unknown) {
@@ -435,5 +441,74 @@ describe("daily mix route", () => {
     expect(
       body.items.filter((item: { kind: string }) => item.kind === "reading")
     ).toHaveLength(2);
+  });
+
+  it("SCEN-QS-14: an SSAT child can receive quantitative drills inside the budget", async () => {
+    const { client, calls } = makeClient({
+      userId: "child-1",
+      quantitative: [{ id: "q-1" }, { id: "q-2" }],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(calls.quantitative).toBe(1);
+    expect(body.items.map((item: { kind: string }) => item.kind)).toContain(
+      "quantitative"
+    );
+    expect(
+      body.items.filter((item: { kind: string }) => item.kind === "quantitative")
+        .length
+    ).toBeGreaterThan(0);
+    expect(body.totalMinutes).toBeLessThanOrEqual(
+      body.budgetMinutes +
+        body.items[body.items.length - 1].estimatedMinutes
+    );
+  });
+
+  it("SCEN-QS-15: a TOEFL-only child never queries or receives quantitative drills", async () => {
+    const { client, calls } = makeClient({
+      userId: "child-1",
+      child: { ...CHILD, prep_tracks: ["toefl"] },
+      quantitative: [{ id: "q-1" }],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(calls.quantitative).toBe(0);
+    expect(
+      body.items.some((item: { kind: string }) => item.kind === "quantitative")
+    ).toBe(false);
+  });
+
+  it("SCEN-QS-16: a due quantitative mistake re-drills before new quantitative items", async () => {
+    const { client } = makeClient({
+      userId: "child-1",
+      mistakes: [{ id: "mistake-quant" }],
+      quantitative: [{ id: "q-1" }],
+    });
+
+    const response = await get(
+      "http://localhost/api/prep/daily-mix?childId=child-1&day=weekday",
+      client
+    );
+    const body = await response.json();
+    const kinds = body.items.map((item: { kind: string }) => item.kind);
+
+    expect(response.status).toBe(200);
+    expect(kinds.indexOf("mistake_redrill")).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf("mistake_redrill")).toBeLessThan(
+      kinds.indexOf("quantitative")
+    );
+    expect(body.items[0]).toMatchObject({ kind: "mistake_redrill", refId: "mistake-quant" });
   });
 });

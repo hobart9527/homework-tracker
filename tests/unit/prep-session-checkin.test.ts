@@ -120,6 +120,7 @@ function makeCompletePrepSessionFake(db: {
   verbalItems: Row[];
   readingQuestions: Row[];
   readingArticles: Row[];
+  quantitativeItems?: Row[];
   attempts: Row[];
   mistakes: Row[];
   vocabCards: Row[];
@@ -151,6 +152,14 @@ function makeCompletePrepSessionFake(db: {
           if (q && article?.status === "published") {
             key = q.correct_answer;
             explanation = q.explanation ?? null;
+          }
+        } else if (a.domain === "quantitative") {
+          const item = (db.quantitativeItems ?? []).find(
+            (i) => i.id === a.itemRefId && i.status === "published"
+          );
+          if (item) {
+            key = item.correct_answer;
+            explanation = item.explanation ?? null;
           }
         } else {
           const item = db.verbalItems.find(
@@ -286,6 +295,10 @@ function makeDb() {
     verbalItems: [{ id: "v-1", item_type: "synonym", status: "published", parent_id: null, correct_answer: "B", explanation: "lucid comes from lux (light)" }],
     readingQuestions: [] as Row[],
     readingArticles: [] as Row[],
+    quantitativeItems: [
+      { id: "q-1", domain: "arithmetic", status: "published", correct_answer: "90", explanation: "Increase 75 by 20%: 75 + 15 = 90." },
+      { id: "q-draft", domain: "algebra", status: "draft", correct_answer: "5", explanation: "Never gradable." },
+    ] as Row[],
   };
 }
 
@@ -297,6 +310,7 @@ function makeRpcDb(db: Db) {
     verbalItems: db.verbalItems,
     readingQuestions: db.readingQuestions,
     readingArticles: db.readingArticles,
+    quantitativeItems: db.quantitativeItems,
     attempts: db.prep_item_attempts,
     mistakes: db.prep_mistakes,
     vocabCards: db.prep_vocab_cards,
@@ -684,6 +698,65 @@ describe("POST /api/prep/sessions/complete", () => {
       completionRequest({ ...VALID_BODY, answers: [{ itemRefId: "v-1", domain: "math", actionState: "answered" }] })
     );
     expect(response.status).toBe(400);
+  });
+
+  it("SCEN-QS-22: quantitative answers are accepted, graded from the stored key, and keep their explanation", async () => {
+    const db = makeDb();
+    const { rpc } = wireRoute(db);
+
+    const response = await POST(
+      completionRequest({
+        ...VALID_BODY,
+        answers: [
+          { itemRefId: "q-1", domain: "quantitative", selectedAnswer: "90", actionState: "answered", timeSpentMs: 8000 },
+        ],
+      })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ status: "completed", correct: 1, incorrect: 0, rawScore: 1, netScore: 1 });
+    expect(body.items).toEqual([
+      {
+        itemRefId: "q-1",
+        domain: "quantitative",
+        isCorrect: true,
+        actionState: "answered",
+        explanation: "Increase 75 by 20%: 75 + 15 = 90.",
+      },
+    ]);
+    // Only the protocol fields reach the RPC; no claimed correctness.
+    const sent = rpc.mock.calls[0][1].p_answers[0];
+    expect(Object.keys(sent).sort()).toEqual(
+      ["actionState", "domain", "itemRefId", "selectedAnswer", "timeSpentMs"].sort()
+    );
+    // The attempt and its Mistake Vault eligibility use the quantitative domain.
+    expect(db.prep_item_attempts[0]).toMatchObject({
+      domain: "quantitative",
+      item_ref_id: "q-1",
+      is_correct: true,
+    });
+  });
+
+  it("SCEN-QS-22: a wrong-domain pairing and an unpublished item are rejected without an attempt", async () => {
+    for (const [itemRefId, domain] of [
+      ["q-1", "verbal_synonym"],
+      ["q-draft", "quantitative"],
+    ] as const) {
+      const db = makeDb();
+      wireRoute(db);
+      const response = await POST(
+        completionRequest({
+          ...VALID_BODY,
+          answers: [
+            { itemRefId, domain, selectedAnswer: "90", actionState: "answered", timeSpentMs: 1000 },
+          ],
+        })
+      );
+      expect(response.status, `${domain}:${itemRefId}`).toBe(400);
+      expect(db.prep_item_attempts, `${domain}:${itemRefId}`).toEqual([]);
+      expect(db.prep_sessions[0].completed_at, `${domain}:${itemRefId}`).toBeNull();
+    }
   });
 });
 

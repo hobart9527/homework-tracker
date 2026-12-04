@@ -815,3 +815,97 @@ describe("GET /api/prep/parent-insights — metric groups (SCEN-SESS-13)", () =>
     expect(body.vocabulary).toMatchObject({ total: 1, mastered: 0, learning: 0, new: 1 });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Quantitative accuracy (SCEN-QS-20, SCEN-QS-21)
+// ---------------------------------------------------------------------------
+
+const QI = (n: number) => `77777777-7777-4777-8777-77777777000${n}`;
+
+const QUANTITATIVE_ITEMS: Row[] = [
+  { id: QI(1), domain: "arithmetic", difficulty: "ssat_middle", status: "published" },
+  { id: QI(2), domain: "arithmetic", difficulty: "ssat_middle", status: "published" },
+  { id: QI(3), domain: "geometry", difficulty: "ssat_upper", status: "published" },
+  { id: QI(4), domain: "algebra", difficulty: "ssat_middle", status: "published" },
+  { id: QI(5), domain: "word_problem", difficulty: "ssat_middle", status: "published" },
+];
+
+const QUANTITATIVE_ATTEMPTS: Row[] = [
+  attempt({ domain: "quantitative", item_ref_id: QI(1), is_correct: true, created_at: "2026-12-01T09:00:00.000Z" }),
+  attempt({ domain: "quantitative", item_ref_id: QI(2), is_correct: false, created_at: "2026-12-01T09:00:01.000Z" }),
+  attempt({ domain: "quantitative", item_ref_id: QI(3), is_correct: true, created_at: "2026-12-02T09:00:00.000Z" }),
+  attempt({ domain: "quantitative", item_ref_id: QI(4), action_state: "skipped", created_at: "2026-12-02T09:00:01.000Z" }),
+  // The item row is gone: counted as unclassified, never guessed at.
+  attempt({ domain: "quantitative", item_ref_id: QI(9), is_correct: true, created_at: "2026-12-03T09:00:00.000Z" }),
+  // A non-quantitative attempt must not enter the quantitative group.
+  attempt({ domain: "verbal_synonym", item_ref_id: V(1), is_correct: true, created_at: "2026-12-03T09:00:01.000Z" }),
+];
+
+function makeQuantitativeClients() {
+  return makeClients(PARENT, {
+    data: {
+      prep_item_attempts: QUANTITATIVE_ATTEMPTS,
+      prep_quantitative_items: QUANTITATIVE_ITEMS,
+      reading_quiz_attempts: [],
+      prep_vocab_cards: [],
+    },
+  });
+}
+
+describe("GET /api/prep/parent-insights — quantitative accuracy", () => {
+  it("SCEN-QS-20: reports per-domain accuracy and leaves the existing groups intact", async () => {
+    const { session } = makeQuantitativeClients();
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+
+    expect(body.quantitative).toEqual({
+      rows: [
+        { key: "quantitative:arithmetic", domain: "arithmetic", correct: 1, incorrect: 1, skipped: 0, accuracy: 0.5 },
+        { key: "quantitative:algebra", domain: "algebra", correct: 0, incorrect: 0, skipped: 1, accuracy: null },
+        { key: "quantitative:geometry", domain: "geometry", correct: 1, incorrect: 0, skipped: 0, accuracy: 1 },
+      ],
+      unclassified: 1,
+    });
+
+    // Existing groups keep their shape and scope; quantitative attempts are
+    // not folded into the verbal/reading accuracy matrix.
+    expect(body.questionTypes.readingScope).toBe("exam_passages");
+    expect(body.questionTypes.unclassified).toBe(0);
+    expect(body.questionTypes.rows).toEqual([
+      {
+        key: "verbal_synonym:synonym",
+        domain: "verbal_synonym",
+        questionType: "synonym",
+        correct: 1,
+        incorrect: 0,
+        skipped: 0,
+        accuracy: 1,
+      },
+    ]);
+    expect(body.vocabulary).toMatchObject({ tier: "tier_2", total: 0, mastered: 0 });
+    expect(body.wpm.status).toBe("unavailable");
+    expect(body.skipGuess).toMatchObject({
+      attempts: 6,
+      skipped: 1,
+      flaggedGuesses: 0,
+    });
+    // No answer key or explanation is ever selected from the item table.
+    const quantQueries = session.queries.filter(
+      (query: ResolvedQuery) => query.table === "prep_quantitative_items"
+    );
+    for (const query of quantQueries) {
+      expect(query.columns).not.toContain("correct_answer");
+      expect(query.columns).not.toContain("explanation");
+      expect(query.columns.trim()).toBe("id, domain");
+    }
+  });
+
+  it("SCEN-QS-21: a child with no quantitative attempts gets an empty group, not an error", async () => {
+    makeClients(PARENT);
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.quantitative).toEqual({ rows: [], unclassified: 0 });
+  });
+});
