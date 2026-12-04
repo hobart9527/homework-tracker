@@ -100,6 +100,21 @@ gated("Prep RLS database probes", () => {
   const QUANT_ARCHIVED = id("0000000000ec");
   const QUANT_ITEMS = [QUANT_ARITHMETIC, QUANT_GEOMETRY, QUANT_ALGEBRA, QUANT_DRAFT, QUANT_ARCHIVED];
 
+  // Seeded by 075 with fixed ids; the probes reset them to draft at fixture time.
+  const LISTEN_SLEEP = "0f000000-0000-4000-8000-000000000001";
+  const LISTEN_CITIES = "0f000000-0000-4000-8000-000000000002";
+  const LISTEN_SLEEP_QUESTIONS = [
+    "0f000000-0000-4000-8000-000000000011",
+    "0f000000-0000-4000-8000-000000000012",
+    "0f000000-0000-4000-8000-000000000013",
+  ];
+  const LISTEN_CITY_QUESTION = "0f000000-0000-4000-8000-000000000021";
+  const LISTEN_SLEEP_KEYS: Record<string, string> = {
+    [LISTEN_SLEEP_QUESTIONS[0]]: "The sleeping brain stays active and performs essential jobs.",
+    [LISTEN_SLEEP_QUESTIONS[1]]: "It moves important information into long-term storage.",
+    [LISTEN_SLEEP_QUESTIONS[2]]: "To suggest that the sleeping brain continues working on problems.",
+  };
+
   const MISTAKE_A1 = id("0000000000f1");
   const MISTAKE_B1 = id("0000000000f2");
   const MASTERED_ID = id("0000000000f3");
@@ -109,6 +124,7 @@ gated("Prep RLS database probes", () => {
     "072_reading_exam_profiles.sql",
     "073_prep_session_completion.sql",
     "074_quantitative_studio.sql",
+    "075_toefl_listening_lab.sql",
   ];
   const migrationsDir = resolve(process.cwd(), "supabase/migrations");
 
@@ -451,6 +467,15 @@ gated("Prep RLS database probes", () => {
           [item, template, seed, domain, key, explanation, status]
         );
       }
+
+      // 075 seeds these rows; reset the mutable state so a re-run starts from
+      // the same draft, audio-free lectures.
+      await sql(
+        "UPDATE public.prep_listening_lectures " +
+          "SET status = 'draft', audio_url = NULL, audio_path = NULL " +
+          "WHERE id = ANY($1::uuid[])",
+        [[LISTEN_SLEEP, LISTEN_CITIES]]
+      );
 
       for (const [mistake, child] of [[MISTAKE_A1, CHILD_A1], [MISTAKE_B1, CHILD_B1]] as const) {
         await sql(
@@ -1540,8 +1565,8 @@ gated("Prep RLS database probes", () => {
   it("071-074 re-apply cleanly on a populated database and keep rows, constraints and policies", async () => {
     const before = await schemaFingerprint();
     // 15 Prep policies (3 per child-owned/verbal table), 2 on quantitative items,
-    // plus the 4 existing policies on children.
-    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(21);
+    // 4 on the listening tables, plus the 4 existing policies on children.
+    expect(before.filter((line) => line.startsWith("policy ")).length).toBe(25);
     expect(before.filter((line) => line.startsWith("function ")).length).toBe(6);
     expect(before.filter((line) => line.startsWith("trigger "))).toEqual([
       expect.stringContaining("trg_children_prep_config_parent_only"),
@@ -1626,5 +1651,205 @@ gated("Prep RLS database probes", () => {
 
       await sql("DELETE FROM public.reading_questions WHERE id = ANY($1::uuid[])", [examQuestionIds]);
     });
+  });
+
+  // ---------------------------------------------------------------------
+  // Listening curriculum and grading (SCEN-LIST-05, 06, 07, 11, 13)
+  // ---------------------------------------------------------------------
+
+  it("SCEN-LIST-07: draft listening lectures and their questions are invisible to clients", async () => {
+    const lecture = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id FROM public.prep_listening_lectures")
+    );
+    expect(lecture.rows).toEqual([]);
+
+    const questions = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id FROM public.prep_listening_questions")
+    );
+    expect(questions.rows).toEqual([]);
+
+    // Control: the rows exist and are visible to the service role.
+    const service = await withPrincipal("service", (sql) =>
+      sql(
+        "SELECT (SELECT count(*)::int FROM public.prep_listening_lectures) AS lectures, " +
+          "(SELECT count(*)::int FROM public.prep_listening_questions) AS questions"
+      )
+    );
+    expect(service.rows[0].lectures).toBeGreaterThanOrEqual(2);
+    expect(service.rows[0].questions).toBeGreaterThanOrEqual(4);
+  });
+
+  it("SCEN-LIST-05: transcripts and answer keys stay unreadable; safe columns and questions succeed", async () => {
+    await asAdmin((sql) =>
+      sql("UPDATE public.prep_listening_lectures SET status = 'published' WHERE id = $1::uuid", [LISTEN_SLEEP])
+    );
+
+    for (const reader of ["childA1", "parentA"] as const) {
+      for (const columns of ["script", "audio_path", "id, script", "*"]) {
+        const denied = await withPrincipal(reader, (_sql, probe) =>
+          probe(`SELECT ${columns} FROM public.prep_listening_lectures`)
+        );
+        expect(denied.error?.code, `${reader} lecture ${columns}`).toBe("42501");
+      }
+      for (const columns of ["correct_answer", "explanation", "id, correct_answer", "*"]) {
+        const denied = await withPrincipal(reader, (_sql, probe) =>
+          probe(`SELECT ${columns} FROM public.prep_listening_questions`)
+        );
+        expect(denied.error?.code, `${reader} question ${columns}`).toBe("42501");
+      }
+    }
+
+    // The safe projection works, and only the published lecture is visible.
+    const safeLecture = await withPrincipal("childA1", (sql) =>
+      sql(
+        "SELECT id, slug, title, topic, difficulty, duration_seconds, audio_url, status, created_at " +
+          "FROM public.prep_listening_lectures"
+      )
+    );
+    expect(sorted(safeLecture.rows)).toEqual([LISTEN_SLEEP]);
+
+    const safeQuestions = await withPrincipal("childA1", (sql) =>
+      sql(
+        "SELECT id, lecture_id, sequence, question_type, stem, options " +
+          "FROM public.prep_listening_questions ORDER BY sequence"
+      )
+    );
+    expect(sorted(safeQuestions.rows).sort()).toEqual([...LISTEN_SLEEP_QUESTIONS].sort());
+
+    // The keys and transcript really are stored, so the denials come from grants.
+    const stored = await withPrincipal("service", (sql) =>
+      sql(
+        "SELECT (SELECT count(*)::int FROM public.prep_listening_lectures WHERE script IS NOT NULL) AS scripts, " +
+          "(SELECT count(*)::int FROM public.prep_listening_questions WHERE correct_answer IS NOT NULL) AS keys"
+      )
+    );
+    expect(stored.rows[0].scripts).toBeGreaterThanOrEqual(2);
+    expect(stored.rows[0].keys).toBeGreaterThanOrEqual(4);
+
+    const anon = await withPrincipal("anon", (_sql, probe) =>
+      probe("SELECT id FROM public.prep_listening_lectures")
+    );
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-LIST-06: no client role can write listening lectures or questions", async () => {
+    for (const principal of ["childA1", "parentA", "anon"] as const) {
+      const lectureInsert = await withPrincipal(principal, (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_listening_lectures (slug, title, topic, duration_seconds, script) " +
+            "VALUES ('forged', 'Forged', 'x', 60, 'forged')"
+        )
+      );
+      expect(lectureInsert.error?.code, `${principal} lecture INSERT`).toBe("42501");
+      const lectureUpdate = await withPrincipal(principal, (_sql, probe) =>
+        probe("UPDATE public.prep_listening_lectures SET title = 'changed'")
+      );
+      expect(lectureUpdate.error?.code, `${principal} lecture UPDATE`).toBe("42501");
+      const questionInsert = await withPrincipal(principal, (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_listening_questions (lecture_id, sequence, question_type, stem, options, correct_answer, explanation) " +
+            "VALUES ($1::uuid, 9, 'detail', 'forged', '[]'::jsonb, 'A', 'forged')",
+          [LISTEN_SLEEP]
+        )
+      );
+      expect(questionInsert.error?.code, `${principal} question INSERT`).toBe("42501");
+      const questionDelete = await withPrincipal(principal, (_sql, probe) =>
+        probe("DELETE FROM public.prep_listening_questions")
+      );
+      expect(questionDelete.error?.code, `${principal} question DELETE`).toBe("42501");
+    }
+
+    const stored = await asAdmin(async (sql) =>
+      sql("SELECT count(*)::int AS count FROM public.prep_listening_lectures WHERE slug = 'forged'")
+    );
+    expect(stored.rows[0].count).toBe(0);
+  });
+
+  it("SCEN-LIST-11: listening completion grades stored keys and snapshots explanations", async () => {
+    const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+    const answers = [
+      answer(LISTEN_SLEEP_QUESTIONS[0], "listening", LISTEN_SLEEP_KEYS[LISTEN_SLEEP_QUESTIONS[0]]),
+      answer(LISTEN_SLEEP_QUESTIONS[1], "listening", "a wrong option", "flagged_guess"),
+      answer(LISTEN_SLEEP_QUESTIONS[2], "listening", null, "skipped"),
+    ];
+
+    const completed = await complete(sessionId, CHILD_A1, answers);
+    expect(completed.error).toBeNull();
+    expect(completed.rows[0].result).toMatchObject({
+      status: "completed",
+      rawScore: 1,
+      netScore: 0.75,
+      correct: 1,
+      incorrect: 1,
+      skipped: 1,
+      attempts: 3,
+    });
+    expect(completed.rows[0].result.items).toEqual([
+      {
+        itemRefId: LISTEN_SLEEP_QUESTIONS[0],
+        domain: "listening",
+        isCorrect: true,
+        actionState: "answered",
+        explanation: "The lecturer rejects the old idea that sleep is a shutdown and explains the brain's active work.",
+      },
+      {
+        itemRefId: LISTEN_SLEEP_QUESTIONS[1],
+        domain: "listening",
+        isCorrect: false,
+        actionState: "flagged_guess",
+        explanation: "Deep sleep replays patterns and moves important details into long-term storage.",
+      },
+      {
+        itemRefId: LISTEN_SLEEP_QUESTIONS[2],
+        domain: "listening",
+        isCorrect: false,
+        actionState: "skipped",
+        explanation: "The phrase supports the claim that the sleeping brain is still at work.",
+      },
+    ]);
+
+    const stored = await asAdmin(async (sql) => {
+      const attempts = await sql(
+        "SELECT item_ref_id, is_correct, action_state, explanation_snapshot FROM public.prep_item_attempts " +
+          "WHERE session_id = $1::uuid ORDER BY sequence",
+        [sessionId]
+      );
+      const mistakes = await sql(
+        "SELECT item_ref_id FROM public.prep_mistakes WHERE child_id = $1::uuid AND item_ref_id = ANY($2::uuid[]) ORDER BY item_ref_id",
+        [CHILD_A1, LISTEN_SLEEP_QUESTIONS]
+      );
+      return { attempts: attempts.rows, mistakes: mistakes.rows };
+    });
+    expect(stored.attempts.map((row) => [row.item_ref_id, row.is_correct, row.action_state])).toEqual([
+      [LISTEN_SLEEP_QUESTIONS[0], true, "answered"],
+      [LISTEN_SLEEP_QUESTIONS[1], false, "flagged_guess"],
+      [LISTEN_SLEEP_QUESTIONS[2], false, "skipped"],
+    ]);
+    expect(stored.attempts[0].explanation_snapshot).toContain("brain's active work");
+    expect(stored.mistakes.map((row) => row.item_ref_id).sort()).toEqual(
+      [LISTEN_SLEEP_QUESTIONS[1], LISTEN_SLEEP_QUESTIONS[2]].sort()
+    );
+  });
+
+  it("SCEN-LIST-13: draft and audio_unavailable lectures are rejected without an attempt", async () => {
+    for (const status of ["draft", "audio_unavailable"]) {
+      await asAdmin((sql) =>
+        sql("UPDATE public.prep_listening_lectures SET status = $1 WHERE id = $2::uuid", [
+          status,
+          LISTEN_CITIES,
+        ])
+      );
+      const sessionId = (await startSession("childA1", CHILD_A1)).rows[0].session.id as string;
+      const rejected = await complete(sessionId, CHILD_A1, [
+        answer(LISTEN_CITY_QUESTION, "listening", "How cities can reduce the urban heat island effect."),
+      ]);
+      expect(rejected.error?.message, status).toContain("PREP_ITEM_NOT_FOUND");
+      const stored = await asAdmin(async (sql) => {
+        const session = await sql("SELECT completed_at FROM public.prep_sessions WHERE id = $1::uuid", [sessionId]);
+        const attempts = await sql("SELECT count(*)::int AS count FROM public.prep_item_attempts WHERE session_id = $1::uuid", [sessionId]);
+        return { completed_at: session.rows[0].completed_at, attempts: attempts.rows[0].count };
+      });
+      expect(stored, status).toEqual({ completed_at: null, attempts: 0 });
+    }
   });
 });

@@ -30,7 +30,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-listening-ui.test.ts`
   - Scenarios: SCEN-LIST-17, SCEN-LIST-18, SCEN-LIST-19
 
-- [ ] 5.1 T-05 Gated integration and close-out
+- [x] 5.1 T-05 Gated integration and close-out
   - Depends on: T-04
   - Write scope: `tests/integration/prep-rls.test.ts`, `openspec/changes/add-toefl-listening-lab/tasks.md`, `openspec/changes/add-toefl-listening-lab/run-log.md`
   - Entry: `tests/integration/prep-rls.test.ts`
