@@ -9,7 +9,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-rls-policies.test.ts && npx tsc --noEmit`
   - Scenarios: SCEN-WRITE-01, SCEN-WRITE-03
 
-- [ ] 2.1 T-02 Rubric grader with strict validation
+- [x] 2.1 T-02 Rubric grader with strict validation
   - Depends on: T-01
   - Write scope: `src/lib/prep/writing/**`, `tests/unit/prep-writing-grader.test.ts`
   - Entry: `src/lib/prep/writing/grader.ts`
