@@ -1,0 +1,3 @@
+schema: paseo-tier2
+created: 2026-12-04
+goal: Add the SSAT 25-minute Writing practice with seeded prompts, timed writing, server-side LLM rubric grading with honest failure states, and parent-visible feedback.
