@@ -328,6 +328,7 @@ function makeClients(
     reading_quiz_attempts: QUIZ_ATTEMPTS,
     reading_questions: READING_QUESTIONS,
     prep_vocab_cards: VOCAB_CARDS,
+    prep_writing_submissions: [],
     ...overrides.data,
   }, verifiedUserId);
   const service = new SupabaseMock(sessionUserId, {
@@ -1014,6 +1015,129 @@ describe("GET /api/prep/parent-insights — listening accuracy", () => {
       accuracy: null,
       rows: [],
       unclassified: 0,
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SSAT writing group (SCEN-WRITE-20)
+// ---------------------------------------------------------------------------
+
+const WRITING_RUBRIC = {
+  ideas: 3,
+  organization: 2,
+  language: 4,
+  conventions: 3,
+  overall: 3,
+};
+
+function writingSubmission(partial: Row): Row {
+  return {
+    id: "writing-1",
+    child_id: CHILD,
+    prompt_id: "0e000000-0000-4000-8000-000000000001",
+    essay: "PRIVATE ESSAY TEXT",
+    word_count: 120,
+    duration_seconds: 1400,
+    status: "graded",
+    rubric: null,
+    feedback: null,
+    graded_at: null,
+    created_at: "2026-12-03T09:00:00.000Z",
+    ...partial,
+  };
+}
+
+describe("GET /api/prep/parent-insights — SSAT writing group", () => {
+  it("SCEN-WRITE-20: reports the submission count and latest stored rubric", async () => {
+    const { session } = makeClients(PARENT, {
+      data: {
+        prep_writing_submissions: [
+          writingSubmission({
+            id: "writing-old",
+            status: "graded",
+            rubric: { ...WRITING_RUBRIC, ideas: 1 },
+            graded_at: "2026-12-03T10:00:00.000Z",
+          }),
+          writingSubmission({
+            id: "writing-new",
+            status: "graded",
+            rubric: WRITING_RUBRIC,
+            graded_at: "2026-12-04T10:00:00.000Z",
+          }),
+          writingSubmission({
+            id: "writing-failed",
+            status: "grading_failed",
+            created_at: "2026-12-04T11:00:00.000Z",
+          }),
+          writingSubmission({
+            id: "foreign-writing",
+            child_id: FOREIGN_CHILD,
+            status: "graded",
+            rubric: WRITING_RUBRIC,
+            graded_at: "2026-12-04T12:00:00.000Z",
+          }),
+        ],
+      },
+    });
+
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+
+    expect(body.writing).toEqual({
+      submissions: 3,
+      graded: 2,
+      latestRubric: WRITING_RUBRIC,
+      latestSubmissionId: "writing-new",
+      latestGradedAt: "2026-12-04T10:00:00.000Z",
+    });
+
+    // A malformed rubric is not guessed at, and the essay never leaves the DB.
+    const writingQueries = session.queries.filter(
+      (query: ResolvedQuery) => query.table === "prep_writing_submissions"
+    );
+    expect(writingQueries.length).toBeGreaterThan(0);
+    for (const query of writingQueries) {
+      expect(query.columns).not.toContain("essay");
+      expect(query.columns.trim()).toBe("id, status, rubric, graded_at, created_at");
+    }
+  });
+
+  it("SCEN-WRITE-20: a child with no writing submissions gets an empty group", async () => {
+    makeClients(PARENT);
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.writing).toEqual({
+      submissions: 0,
+      graded: 0,
+      latestRubric: null,
+      latestSubmissionId: null,
+      latestGradedAt: null,
+    });
+  });
+
+  it("SCEN-WRITE-20: a graded row with a malformed rubric reports no latest rubric", async () => {
+    makeClients(PARENT, {
+      data: {
+        prep_writing_submissions: [
+          writingSubmission({
+            status: "graded",
+            rubric: { ...WRITING_RUBRIC, overall: 9 },
+            graded_at: "2026-12-04T10:00:00.000Z",
+          }),
+        ],
+      },
+    });
+    const response = await GET(getRequest(CHILD));
+    const body = await response.json();
+    expect(body.writing).toMatchObject({
+      submissions: 1,
+      graded: 1,
+      latestRubric: null,
+      latestSubmissionId: null,
+      latestGradedAt: null,
     });
   });
 });

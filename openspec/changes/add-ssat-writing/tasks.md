@@ -16,7 +16,7 @@ Tier 2 contract (`paseo-tier2`). Serial slices; one branch, one worker. Do not p
   - Verify with: `npx vitest run tests/unit/prep-writing-grader.test.ts`
   - Scenarios: SCEN-WRITE-07, SCEN-WRITE-08
 
-- [ ] 3.1 T-03 Writing routes, grading lifecycle, parent insights
+- [x] 3.1 T-03 Writing routes, grading lifecycle, parent insights
   - Depends on: T-02
   - Write scope: `src/app/api/prep/writing/**`, `src/app/api/prep/parent-insights/route.ts`, `tests/unit/prep-writing-route.test.ts`, `tests/unit/prep-parent-insights-route.test.ts`
   - Entry: `src/app/api/prep/writing/submit/route.ts`

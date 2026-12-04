@@ -104,6 +104,23 @@ export type ListeningAccuracyRow = {
   accuracy: number | null;
 };
 
+export type WritingInsightGroup = {
+  /** Stored SSAT writing submissions in the window. */
+  submissions: number;
+  /** Submissions that reached `graded`. */
+  graded: number;
+  /** The latest valid stored rubric snapshot, or null when none exists. */
+  latestRubric: {
+    ideas: number;
+    organization: number;
+    language: number;
+    conventions: number;
+    overall: number;
+  } | null;
+  latestSubmissionId: string | null;
+  latestGradedAt: string | null;
+};
+
 export type ParentPrepInsights = {
   childId: string;
   generatedAt: string;
@@ -144,6 +161,12 @@ export type ParentPrepInsights = {
     /** Listening attempts whose question row could not be resolved. */
     unclassified: number;
   };
+  /**
+   * SSAT writing submissions with the latest stored rubric (SCEN-WRITE-20).
+   * The group is always present; a child with no writing submissions gets zero
+   * counts and a null rubric, never fabricated feedback.
+   */
+  writing: WritingInsightGroup;
   vocabulary: {
     tier: "tier_2";
     masteredIntervalDays: number;
@@ -210,6 +233,45 @@ function advanceUtcDate(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return utcDateStringOf(d);
+}
+
+/**
+ * Reads one stored rubric snapshot. A malformed row yields null instead of a
+ * guessed value; the writing group then reports no latest rubric.
+ */
+function storedWritingRubric(
+  value: unknown
+): WritingInsightGroup["latestRubric"] {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const dimensions = ["ideas", "organization", "language", "conventions"] as const;
+  const rubric: NonNullable<WritingInsightGroup["latestRubric"]> = {
+    ideas: 0,
+    organization: 0,
+    language: 0,
+    conventions: 0,
+    overall: 0,
+  };
+  for (const dimension of dimensions) {
+    const number = raw[dimension];
+    if (
+      typeof number !== "number" ||
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > 4
+    ) {
+      return null;
+    }
+    rubric[dimension] = number;
+  }
+  const overall = raw.overall;
+  if (typeof overall !== "number" || !Number.isInteger(overall) || overall < 1 || overall > 4) {
+    return null;
+  }
+  rubric.overall = overall;
+  return rubric;
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +592,28 @@ export async function GET(request: Request) {
   }
   truncated = truncated || cardRows.truncated;
 
+  // 5) SSAT writing submissions (all time; the latest rubric is a stored
+  //    snapshot, so later model changes cannot rewrite it).
+  const writingRows = await readPages<{
+    id: string;
+    status: string;
+    rubric: unknown;
+    graded_at: string | null;
+    created_at: string;
+  }>((from, to) =>
+    supabase
+      .from("prep_writing_submissions")
+      .select("id, status, rubric, graded_at, created_at")
+      .eq("child_id", childId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if ("error" in writingRows) {
+    return NextResponse.json({ error: writingRows.error }, { status: 500 });
+  }
+  truncated = truncated || writingRows.truncated;
+
   // -------------------------------------------------------------------------
   // Question-type accuracy (SCEN-SESS-13). Skips count separately, accuracy
   // follows scoreAttempts' definition: correct / (correct + incorrect).
@@ -809,6 +893,38 @@ export async function GET(request: Request) {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // SSAT writing group: counts plus the latest valid stored rubric.
+  // -------------------------------------------------------------------------
+
+  let writingGraded = 0;
+  let latestRubric: WritingInsightGroup["latestRubric"] = null;
+  let latestSubmissionId: string | null = null;
+  let latestGradedAt: string | null = null;
+  let latestTime = "";
+
+  for (const row of writingRows.rows) {
+    if (row.status !== "graded") continue;
+    writingGraded += 1;
+    const rubric = storedWritingRubric(row.rubric);
+    if (rubric === null) continue;
+    const time = row.graded_at ?? row.created_at;
+    if (time > latestTime) {
+      latestTime = time;
+      latestRubric = rubric;
+      latestSubmissionId = row.id;
+      latestGradedAt = row.graded_at;
+    }
+  }
+
+  const writing: WritingInsightGroup = {
+    submissions: writingRows.rows.length,
+    graded: writingGraded,
+    latestRubric,
+    latestSubmissionId,
+    latestGradedAt,
+  };
+
   const insights: ParentPrepInsights = {
     childId,
     generatedAt: now.toISOString(),
@@ -836,6 +952,7 @@ export async function GET(request: Request) {
       rows: listeningRows,
       unclassified: listeningUnclassified,
     },
+    writing,
     vocabulary: {
       tier: "tier_2",
       masteredIntervalDays: VOCAB_MASTERED_INTERVAL_DAYS,
