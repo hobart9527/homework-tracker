@@ -6,6 +6,8 @@ import {
   recomputeStats,
   type AutoLevelDecision,
 } from "@/lib/reading/auto-level";
+import { isExamPassageProfile } from "@/lib/reading/standards";
+import { captureReadingMistakes } from "@/lib/prep/mistakes";
 import { createReadingAutoCheckinServer } from "@/lib/auto-checkins";
 
 const BASE_READING_POINTS = 10;
@@ -122,6 +124,73 @@ export async function POST(request: Request) {
         },
         { status: 500 }
       );
+    }
+
+    // -----------------------------------------------------------------
+    // Prep Mistake Vault capture (SCEN-VAULT-03, best-effort).
+    //
+    // A wrong answer on an exam-profile passage (ssat_passage /
+    // toefl_passage) is a Prep reading mistake; general_ib quizzes are not
+    // Prep content and are left untouched. Capture runs through the trusted
+    // service-role client because clients hold no INSERT grant on
+    // prep_mistakes. Only answers against real questions of this article
+    // qualify: a forged questionId is graded incorrect for scoring but must
+    // never mint a vault entry (item_ref_id references a real question).
+    //
+    // Two contract gates apply before anything is written:
+    //   - prep_enabled: no Prep query or entry may run for a child with Prep
+    //     disabled (design.md constraints).
+    //   - Child self-submit only: a parent submitting for their child must
+    //     never mutate review state — a re-opened entry would reset mastery
+    //     status and queue eligibility (trusted completion boundary,
+    //     SCEN-SESS-19 / PREP1-1).
+    //
+    // The attempt is already stored, so a capture failure MUST NOT fail the
+    // submission — but it is logged and reported in the response, never
+    // reported as silent success.
+    // -----------------------------------------------------------------
+    let prepMistakes: { status: "captured"; count: number } | { status: "failed"; reason: string } | null = null;
+    const incorrectQuestionIds = gradedAnswers
+      .filter((a: { question_id: string; correct: boolean }) => !a.correct && correctMap.has(a.question_id))
+      .map((a: { question_id: string }) => a.question_id);
+    if (!parentSubmission && incorrectQuestionIds.length > 0) {
+      try {
+        const { data: prepChild, error: prepChildError } = await supabase
+          .from("children")
+          .select("prep_enabled")
+          .eq("id", childId)
+          .maybeSingle();
+        if (prepChildError) {
+          throw new Error(prepChildError.message);
+        }
+        if ((prepChild as { prep_enabled?: boolean } | null)?.prep_enabled === true) {
+          const { data: articleProfile, error: profileError } = await supabase
+            .from("reading_articles")
+            .select("passage_profile")
+            .eq("id", articleId)
+            .maybeSingle();
+          if (profileError) {
+            throw new Error(profileError.message);
+          }
+          const profile = (articleProfile as { passage_profile?: string | null } | null)?.passage_profile;
+          if (isExamPassageProfile(profile)) {
+            const service = await createServiceRoleClient();
+            const capture = await captureReadingMistakes(service, childId, incorrectQuestionIds);
+            if (capture.ok) {
+              prepMistakes = { status: "captured", count: capture.captured };
+            } else {
+              console.error("[prep-mistakes] capture failed:", capture.error);
+              prepMistakes = { status: "failed", reason: capture.error };
+            }
+          }
+        }
+      } catch (captureErr) {
+        console.error("[prep-mistakes] capture failed:", captureErr);
+        prepMistakes = {
+          status: "failed",
+          reason: captureErr instanceof Error ? captureErr.message : String(captureErr),
+        };
+      }
     }
 
     // Update assignment status if applicable
@@ -362,6 +431,7 @@ export async function POST(request: Request) {
       })),
       ...(levelChange ? { level_change: levelChange } : {}),
       ...(checkinResult ? { checkin: checkinResult } : {}),
+      ...(prepMistakes ? { prepMistakes } : {}),
     });
   } catch (error) {
     console.error("Quiz submit error:", error);

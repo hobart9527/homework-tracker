@@ -167,6 +167,104 @@ export async function reclassifyMistake(
   return { ok: true, mistake: data as MistakeEntry };
 }
 
+export type MistakeCaptureResult =
+  | { ok: true; captured: number }
+  | { ok: false; error: string };
+
+/**
+ * Captures Prep reading mistakes from outside a Prep Session (SCEN-VAULT-03):
+ * the exam-reader quiz path grades and stores its own attempts, so the wrong
+ * answers are recorded here through the trusted service-role client — clients
+ * hold no INSERT grant on prep_mistakes.
+ *
+ * Mirrors the wrong-answer branch of complete_prep_session (073): one entry
+ * per (child_id, domain, item_ref_id), re-queued due now on a repeat miss,
+ * with root_cause never touched — it stays `unclassified` unless a parent or
+ * child already classified it. PostgREST cannot express the partial unique
+ * index's WHERE predicate in an upsert, so this reads existing entries first;
+ * an insert that loses the race to the unique index (23505) falls back to
+ * re-opening the winner's row and the rest of the batch still runs.
+ */
+export async function captureReadingMistakes(
+  service: SupabaseLike,
+  childId: string,
+  questionIds: string[],
+  now: Date = new Date()
+): Promise<MistakeCaptureResult> {
+  const ids = [...new Set(questionIds)];
+  if (ids.length === 0) return { ok: true, captured: 0 };
+
+  const { data: existing, error: readError } = await service
+    .from("prep_mistakes")
+    .select("id, item_ref_id")
+    .eq("child_id", childId)
+    .eq("domain", "reading")
+    .in("item_ref_id", ids);
+  if (readError) {
+    return { ok: false, error: readError.message };
+  }
+
+  const existingByRef = new Map(
+    (existing ?? []).map((row: { id: string; item_ref_id: string }) => [row.item_ref_id, row.id] as const)
+  );
+  const nowIso = now.toISOString();
+
+  for (const questionId of ids) {
+    const existingId = existingByRef.get(questionId);
+    if (existingId) {
+      // Repeat miss: re-open the entry and reset the review schedule. The
+      // stored root_cause and id are kept, exactly as in 073.
+      const { error: updateError } = await service
+        .from("prep_mistakes")
+        .update({ status: "active", review_streak: 0, next_review_at: nowIso })
+        .eq("id", existingId);
+      if (updateError) {
+        return { ok: false, error: updateError.message };
+      }
+      continue;
+    }
+    const { error: insertError } = await service
+      .from("prep_mistakes")
+      .insert({
+        child_id: childId,
+        domain: "reading",
+        item_ref_id: questionId,
+        source: "auto_drill",
+        next_review_at: nowIso,
+      });
+    if (!insertError) {
+      continue;
+    }
+    if ((insertError as { code?: string }).code !== "23505") {
+      return { ok: false, error: insertError.message };
+    }
+    // A concurrent capture inserted this (child, domain, item) between the
+    // read above and this insert. Re-open the winner's row instead of
+    // aborting, so the remaining items of the batch are still captured.
+    const { data: raced, error: raceReadError } = await service
+      .from("prep_mistakes")
+      .select("id")
+      .eq("child_id", childId)
+      .eq("domain", "reading")
+      .eq("item_ref_id", questionId)
+      .maybeSingle();
+    if (raceReadError || !raced) {
+      return {
+        ok: false,
+        error: raceReadError?.message ?? "insert conflicted but no existing entry was found",
+      };
+    }
+    const { error: raceUpdateError } = await service
+      .from("prep_mistakes")
+      .update({ status: "active", review_streak: 0, next_review_at: nowIso })
+      .eq("id", (raced as { id: string }).id);
+    if (raceUpdateError) {
+      return { ok: false, error: raceUpdateError.message };
+    }
+  }
+  return { ok: true, captured: ids.length };
+}
+
 /** Maps the frozen RPC error protocol (contracts.ts) to HTTP-style outcomes. */
 export function mapPrepRpcError(message: string): {
   status: number;

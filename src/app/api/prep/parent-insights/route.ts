@@ -322,10 +322,14 @@ function vocabStage(card: VocabCardFacts): VocabStage {
 
 export async function GET(request: Request) {
   const supabase = await createClient();
+  // Identity must come from the server-verified getUser(): getSession() trusts
+  // the cookie's stored user id, and this route's ghost-vs-foreign split runs
+  // a service-role existence probe gated on who the caller is.
   const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser();
+  if (userError || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -339,7 +343,7 @@ export async function GET(request: Request) {
   }
 
   // A child is never a parent: insights are parent-session only (SCEN-SESS-14).
-  if (session.user.id === childId) {
+  if (user.id === childId) {
     return NextResponse.json(
       { error: "Only a parent can view Prep insights" },
       { status: 403 }
@@ -363,7 +367,7 @@ export async function GET(request: Request) {
     const { data: parentRow, error: parentError } = await supabase
       .from("parents")
       .select("id")
-      .eq("id", session.user.id)
+      .eq("id", user.id)
       .maybeSingle();
     if (parentError) {
       return NextResponse.json({ error: parentError.message }, { status: 500 });
@@ -383,7 +387,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Not your child" }, { status: 403 });
   }
 
-  if (child.parent_id !== session.user.id) {
+  if (child.parent_id !== user.id) {
     // Defensive: RLS should already make this unreachable.
     return NextResponse.json({ error: "Not your child" }, { status: 403 });
   }

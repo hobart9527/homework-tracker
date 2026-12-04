@@ -25,11 +25,15 @@ const computeVocabNextState: ComputeVocabNextState = (current, result, now) =>
  */
 export async function POST(request: Request) {
   const supabase = await createClient();
+  // Identity must come from the server-verified getUser(): getSession() reads
+  // the cookie's stored user id, which a caller can tamper with to pass the
+  // child-only check before this route invokes the service-role RPC.
   const {
-    data: { session },
-  } = await supabase.auth.getSession();
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (userError || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -55,7 +59,7 @@ export async function POST(request: Request) {
 
   // Only the owning child completes a Prep Session. A household parent is an
   // authenticated caller too, and is rejected here before anything mutates.
-  if (session.user.id !== childId) {
+  if (user.id !== childId) {
     return NextResponse.json(
       { error: "Only the child can complete their own Prep session" },
       { status: 403 }

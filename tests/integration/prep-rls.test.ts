@@ -1205,6 +1205,30 @@ gated("Prep RLS database probes", () => {
     expect(stems).toEqual([{ stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }, { stem: "Probe stem" }]);
   });
 
+  it("answer keys and explanations stay unreadable to every authenticated caller", async () => {
+    // Column-level SELECT: correct_answer and explanation are granted to no
+    // client role, so not even a published row's key can be read directly.
+    for (const reader of ["childA1", "parentA"] as const) {
+      for (const columns of ["correct_answer", "explanation", "id, correct_answer", "*"]) {
+        const denied = await withPrincipal(reader, (_sql, probe) =>
+          probe(`SELECT ${columns} FROM public.prep_verbal_items`)
+        );
+        expect(denied.error?.code, `${reader} SELECT ${columns}`).toBe("42501");
+      }
+    }
+
+    // Control: the safe projection succeeds and the keys really are stored,
+    // so the denials above come from the grants, not from missing data.
+    const safe = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id, stem, options, status, parent_id, created_at FROM public.prep_verbal_items")
+    );
+    expect(safe.rows.length).toBeGreaterThan(0);
+    const keys = await withPrincipal("service", (sql) =>
+      sql("SELECT count(*)::int AS count FROM public.prep_verbal_items WHERE correct_answer IS NOT NULL")
+    );
+    expect(keys.rows[0].count).toBeGreaterThan(0);
+  });
+
   it("a parent manages only the private items they own and cannot touch global or foreign items", async () => {
     const inserted = await withPrincipal("parentA", (sql) =>
       sql(

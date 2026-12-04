@@ -148,7 +148,10 @@ class SupabaseMock {
 
   constructor(
     private sessionUserId: string | null,
-    public data: Record<string, TableData>
+    public data: Record<string, TableData>,
+    // The server-verified identity. Defaults to the session identity; a test
+    // passes a different value to model a tampered or stale cookie.
+    private verifiedUserId: string | null = sessionUserId
   ) {}
 
   auth = {
@@ -156,6 +159,12 @@ class SupabaseMock {
       data: {
         session: this.sessionUserId ? { user: { id: this.sessionUserId } } : null,
       },
+    }),
+    getUser: async () => ({
+      data: {
+        user: this.verifiedUserId ? { id: this.verifiedUserId } : null,
+      },
+      error: this.verifiedUserId ? null : { message: "Auth session missing" },
     }),
   };
 
@@ -306,11 +315,12 @@ const ALL_PARENTS: Row[] = [{ id: PARENT }, { id: OTHER_PARENT }];
  */
 function makeClients(
   sessionUserId: string | null,
-  overrides: { data?: Record<string, TableData>; serviceData?: Record<string, TableData> } = {}
+  overrides: { data?: Record<string, TableData>; serviceData?: Record<string, TableData>; verifiedUserId?: string | null } = {}
 ) {
   const visibleChildren = ALL_CHILDREN.filter(
     (row) => row.parent_id === sessionUserId || row.id === sessionUserId
   );
+  const verifiedUserId = overrides.verifiedUserId === undefined ? sessionUserId : overrides.verifiedUserId;
   const session = new SupabaseMock(sessionUserId, {
     children: visibleChildren,
     parents: ALL_PARENTS,
@@ -319,7 +329,7 @@ function makeClients(
     reading_questions: READING_QUESTIONS,
     prep_vocab_cards: VOCAB_CARDS,
     ...overrides.data,
-  });
+  }, verifiedUserId);
   const service = new SupabaseMock(sessionUserId, {
     children: ALL_CHILDREN,
     ...overrides.serviceData,
@@ -385,6 +395,16 @@ describe("GET /api/prep/parent-insights — authorization (SCEN-SESS-14)", () =>
     const response = await GET(getRequest(CHILD));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "Unauthorized" });
+  });
+
+  it("401 when the cookie identity is stale and getUser verifies nobody, before any data or probe query", async () => {
+    // The cookie claims the owning parent, but the server verifies no user.
+    const { session, service } = makeClients(PARENT, { verifiedUserId: null });
+    const response = await GET(getRequest(CHILD));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+    expect(session.queriedTables()).toEqual([]);
+    expect(service.queriedTables()).toEqual([]);
   });
 
   it.each([

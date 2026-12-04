@@ -259,11 +259,41 @@ describe("Prep verbal items are curriculum", () => {
     expect(policies.filter((policy) => policy.command === "ALL")).toHaveLength(2);
   });
 
-  it("grants DML for the parent-managed table only", () => {
-    expect(grantsOn(core, "TABLE public.prep_verbal_items")).toEqual([
+  it("grants column-level SELECT that excludes answer keys and explanations, plus parent DML", () => {
+    const grants = grantsOn(core, "TABLE public.prep_verbal_items");
+    expect(grants).toEqual([
       "REVOKE ALL ON TABLE public.prep_verbal_items FROM PUBLIC, anon, authenticated;",
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.prep_verbal_items TO authenticated;",
+      "GRANT SELECT (id, source_type, item_type, difficulty_level, stem, bridge_type, bridge_sentence, options, vocab_tier, status, parent_id, created_at) ON TABLE public.prep_verbal_items TO authenticated;",
+      "GRANT INSERT, UPDATE, DELETE ON TABLE public.prep_verbal_items TO authenticated;",
     ]);
+    // The column list is the whole point: a table-wide SELECT would expose
+    // correct_answer and explanation to every authenticated caller.
+    const selectGrant = grants.find((line) => line.startsWith("GRANT SELECT")) ?? "";
+    expect(selectGrant).not.toContain("correct_answer");
+    expect(selectGrant).not.toContain("explanation");
+    expect(selectGrant).not.toMatch(/^GRANT SELECT ON/);
+  });
+
+  it("every client-side read of prep_verbal_items selects only granted columns", () => {
+    // Route code runs as the authenticated role: a select that names
+    // correct_answer or explanation (explicitly or via *) is a grant error
+    // waiting to happen and would bypass /api/prep/verbal's safe projection.
+    const routeFiles = ["src/app/api/prep/verbal/route.ts", "src/app/api/prep/daily-mix/route.ts"];
+    const granted = new Set([
+      "id", "source_type", "item_type", "difficulty_level", "stem",
+      "bridge_type", "bridge_sentence", "options", "vocab_tier", "status",
+      "parent_id", "created_at",
+    ]);
+    for (const file of routeFiles) {
+      const source = readFileSync(resolve(process.cwd(), file), "utf8");
+      for (const match of source.matchAll(/from\("prep_verbal_items"\)\s*\.select\("([^"]+)"/g)) {
+        const columns = match[1].split(",").map((column) => column.trim());
+        expect(columns.length, `${file} must project columns, not *`).toBeGreaterThan(0);
+        for (const column of columns) {
+          expect(granted.has(column), `${file} selects ungranted column ${column}`).toBe(true);
+        }
+      }
+    }
   });
 });
 

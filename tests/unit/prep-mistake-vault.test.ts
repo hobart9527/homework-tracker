@@ -10,6 +10,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import {
+  captureReadingMistakes,
   filterDueMistakes,
   isMistakeDue,
   isMistakeRootCause,
@@ -27,7 +28,12 @@ type Row = Record<string, any>;
 
 function makeFakeSupabase(
   tables: Record<string, Row[]>,
-  rpcHandler?: (name: string, args: any) => Promise<{ data: any; error: { message: string } | null }>
+  rpcHandler?: (name: string, args: any) => Promise<{ data: any; error: { message: string } | null }>,
+  options?: {
+    // Runs before each inserted row is stored; returning an error aborts the
+    // insert, which models the unique index on prep_mistakes.
+    onInsertRow?: (table: string, row: Row, rows: Row[]) => { message: string; code?: string } | null;
+  }
 ) {
   function from(table: string) {
     const rows = (tables[table] ??= []);
@@ -38,6 +44,12 @@ function makeFakeSupabase(
 
     const exec = () => {
       if (op?.kind === "insert") {
+        if (options?.onInsertRow) {
+          for (const row of op.rows) {
+            const error = options.onInsertRow(table, row, rows);
+            if (error) return { data: null, error };
+          }
+        }
         const inserted = op.rows.map((r, i) => ({ id: r.id ?? `${table}-${rows.length + i + 1}`, ...r }));
         rows.push(...inserted);
         return { data: inserted, error: null };
@@ -64,6 +76,10 @@ function makeFakeSupabase(
       select: () => qb,
       eq: (c: string, v: unknown) => {
         filters.push((r) => r[c] === v);
+        return qb;
+      },
+      in: (c: string, values: unknown[]) => {
+        filters.push((r) => values.includes(r[c]));
         return qb;
       },
       lte: (c: string, v: string) => {
@@ -678,5 +694,97 @@ describe("PATCH /api/prep/mistakes", () => {
 
     expect(response.status).toBe(403);
     expect(supabase.rpc).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// captureReadingMistakes: the exam-reader capture seam (SCEN-VAULT-03)
+// ---------------------------------------------------------------------------
+
+describe("captureReadingMistakes", () => {
+  const CHILD = "11111111-1111-4111-8111-111111111111";
+  const Q1 = "66666666-6666-4666-8666-666666660001";
+  const Q2 = "66666666-6666-4666-8666-666666660002";
+
+  it("stores one auto_drill entry per missed question with the 071 defaults", async () => {
+    const db = { prep_mistakes: [] as Row[] };
+    const service = makeFakeSupabase(db);
+
+    const result = await captureReadingMistakes(service, CHILD, [Q1, Q2]);
+
+    expect(result).toEqual({ ok: true, captured: 2 });
+    expect(db.prep_mistakes).toHaveLength(2);
+    for (const row of db.prep_mistakes) {
+      expect(row).toMatchObject({ child_id: CHILD, domain: "reading", source: "auto_drill" });
+    }
+    expect(db.prep_mistakes.map((row) => row.item_ref_id).sort()).toEqual([Q1, Q2].sort());
+  });
+
+  it("re-opens an existing entry and keeps its root cause, inserting the rest of the batch", async () => {
+    const db = {
+      prep_mistakes: [
+        { id: "m-1", child_id: CHILD, domain: "reading", item_ref_id: Q1, root_cause: "inference_gap", status: "mastered", review_streak: 4, next_review_at: "2027-06-01T00:00:00.000Z", source: "auto_drill" },
+      ] as Row[],
+    };
+    const service = makeFakeSupabase(db);
+
+    const result = await captureReadingMistakes(service, CHILD, [Q1, Q2]);
+
+    expect(result).toEqual({ ok: true, captured: 2 });
+    expect(db.prep_mistakes).toHaveLength(2);
+    const reopened = db.prep_mistakes.find((row) => row.id === "m-1");
+    expect(reopened).toMatchObject({ root_cause: "inference_gap", status: "active", review_streak: 0 });
+    expect(Date.parse(reopened.next_review_at)).toBeLessThan(Date.now() + 1000);
+  });
+
+  it("an empty miss list touches nothing", async () => {
+    const db = { prep_mistakes: [] as Row[] };
+    const result = await captureReadingMistakes(makeFakeSupabase(db), CHILD, []);
+    expect(result).toEqual({ ok: true, captured: 0 });
+    expect(db.prep_mistakes).toEqual([]);
+  });
+
+  it("a unique-key race on one item re-opens the winner and still captures the rest", async () => {
+    const db = { prep_mistakes: [] as Row[] };
+    // Model the race: the read sees an empty table; before the insert lands,
+    // a concurrent capture stores q1, so the unique index rejects our insert.
+    const service = makeFakeSupabase(db, undefined, {
+      onInsertRow: (_table, payload) => {
+        if (payload.item_ref_id !== Q1) return null;
+        if (db.prep_mistakes.some((row) => row.item_ref_id === Q1)) return null;
+        db.prep_mistakes.push({
+          id: "raced",
+          child_id: payload.child_id,
+          domain: "reading",
+          item_ref_id: Q1,
+          root_cause: "careless",
+          status: "mastered",
+          review_streak: 2,
+          next_review_at: "2027-01-01T00:00:00.000Z",
+          source: "auto_drill",
+        });
+        return { message: 'duplicate key value violates unique constraint "uq_prep_mistakes_child_domain_item"', code: "23505" };
+      },
+    });
+
+    const result = await captureReadingMistakes(service, CHILD, [Q1, Q2]);
+
+    expect(result).toEqual({ ok: true, captured: 2 });
+    // One row per item: the racer's entry is re-opened, q2 is inserted.
+    expect(db.prep_mistakes).toHaveLength(2);
+    const raced = db.prep_mistakes.find((row) => row.id === "raced");
+    expect(raced).toMatchObject({ root_cause: "careless", status: "active", review_streak: 0 });
+    expect(db.prep_mistakes.some((row) => row.item_ref_id === Q2)).toBe(true);
+  });
+
+  it("a non-conflict write failure is reported, not swallowed", async () => {
+    const db = { prep_mistakes: [] as Row[] };
+    const service = makeFakeSupabase(db, undefined, {
+      onInsertRow: () => ({ message: "connection reset" }),
+    });
+
+    const result = await captureReadingMistakes(service, CHILD, [Q1]);
+
+    expect(result).toEqual({ ok: false, error: "connection reset" });
   });
 });

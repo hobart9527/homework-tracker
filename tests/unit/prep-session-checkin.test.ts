@@ -316,12 +316,20 @@ vi.mock("@/lib/supabase/server", () => ({
 
 import { POST } from "@/app/api/prep/sessions/complete/route";
 
-function wireRoute(db: Db, options?: { userId?: string | null; failInsertTables?: Set<string>; serviceTables?: Record<string, Row[]> }) {
+function wireRoute(db: Db, options?: { userId?: string | null; verifiedUserId?: string | null; failInsertTables?: Set<string>; serviceTables?: Record<string, Row[]> }) {
   const rpc = vi.fn(makeCompletePrepSessionFake(makeRpcDb(db)));
+  const sessionUserId = options?.userId === undefined ? "child-1" : options.userId;
+  // The verified identity defaults to the session identity; a test sets
+  // verifiedUserId explicitly to model a tampered or stale cookie.
+  const verifiedUserId = options?.verifiedUserId === undefined ? sessionUserId : options.verifiedUserId;
   const childClient = {
     auth: {
       getSession: vi.fn().mockResolvedValue({
-        data: { session: options?.userId === null ? null : { user: { id: options?.userId ?? "child-1" } } },
+        data: { session: sessionUserId === null ? null : { user: { id: sessionUserId } } },
+      }),
+      getUser: vi.fn().mockResolvedValue({
+        data: { user: verifiedUserId === null ? null : { id: verifiedUserId } },
+        error: verifiedUserId === null ? { message: "Auth session missing" } : null,
       }),
     },
     ...makeFakeSupabase(db as unknown as Record<string, Row[]>, rpc, { failInsertTables: options?.failInsertTables }),
@@ -366,6 +374,21 @@ describe("POST /api/prep/sessions/complete", () => {
 
     const response = await POST(completionRequest(VALID_BODY));
     expect(response.status).toBe(401);
+  });
+
+  it("a tampered getSession identity without a verified getUser is rejected before any service-role access", async () => {
+    const db = makeDb();
+    // The cookie claims the child, but the server cannot verify any user.
+    const { rpc } = wireRoute(db, { userId: "child-1", verifiedUserId: null });
+    const serviceCallsBefore = createServiceRoleClientMock.mock.calls.length;
+
+    const response = await POST(completionRequest(VALID_BODY));
+
+    expect(response.status).toBe(401);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(createServiceRoleClientMock.mock.calls.length).toBe(serviceCallsBefore);
+    expect(db.prep_sessions[0].completed_at).toBeNull();
+    expect(db.prep_item_attempts).toEqual([]);
   });
 
   it("SCEN-SESS-19: a parent completion is rejected and the session stays unchanged", async () => {

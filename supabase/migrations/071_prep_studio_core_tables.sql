@@ -442,8 +442,14 @@ GRANT SELECT ON TABLE public.prep_mistakes TO authenticated;
 
 -- prep_verbal_items also allows parent DML on their own private rows; the
 -- policies below keep that to rows the parent owns.
+-- SELECT is column-level: correct_answer and explanation are graded
+-- server-side (complete_prep_session runs as the service role) and must never
+-- be readable straight from the table, bypassing /api/prep/verbal's safe
+-- projection. Parents keep table-wide INSERT/UPDATE/DELETE for managing
+-- their own items; none of that needs to read the answer columns back.
 REVOKE ALL ON TABLE public.prep_verbal_items FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.prep_verbal_items TO authenticated;
+GRANT SELECT (id, source_type, item_type, difficulty_level, stem, bridge_type, bridge_sentence, options, vocab_tier, status, parent_id, created_at) ON TABLE public.prep_verbal_items TO authenticated;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.prep_verbal_items TO authenticated;
 
 -- ============================================================================
 -- 6) Row-level security

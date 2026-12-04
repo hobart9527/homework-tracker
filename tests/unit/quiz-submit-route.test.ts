@@ -26,6 +26,10 @@ const supabaseState: {
   serviceInsertError: { message: string } | null;
   parentRow: Record<string, unknown> | null;
   childRows: Record<string, Record<string, unknown>>;
+  passageProfile: string | null;
+  prepEnabled: boolean;
+  prepMistakes: Array<Record<string, any>>;
+  mistakeError: { message: string } | null;
 } = {
   userId: null,
   questions: [],
@@ -35,13 +39,17 @@ const supabaseState: {
   serviceInsertError: null,
   parentRow: null,
   childRows: {},
+  passageProfile: null,
+  prepEnabled: true,
+  prepMistakes: [],
+  mistakeError: null,
 };
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => {
     const singleData: Record<string, unknown> = {
-      reading_articles: { language: "en", raz_level: "M" },
-      children: { id: supabaseState.userId, reading_level_en: "L3", reading_level_en_max: null },
+      reading_articles: { language: "en", raz_level: "M", passage_profile: supabaseState.passageProfile },
+      children: { id: supabaseState.userId, reading_level_en: "L3", reading_level_en_max: null, prep_enabled: supabaseState.prepEnabled },
       parents: supabaseState.parentRow,
     };
     const listData: Record<string, unknown[]> = {
@@ -94,11 +102,58 @@ vi.mock("@/lib/supabase/server", () => ({
       from: (table: string) => makeChain(table),
     };
   },
-  // Trusted server path for parent submissions. Separate capture array so a
-  // test can assert the attempt went through the service client, not the
-  // session client (the RLS policy would deny a parent INSERT).
+  // Trusted server path for parent submissions and Prep mistake capture.
+  // Separate capture array so a test can assert the attempt went through the
+  // service client, not the session client (the RLS policy would deny a
+  // parent INSERT). prep_mistakes is modeled with its defaults and the
+  // (child_id, domain, item_ref_id) uniqueness.
   createServiceRoleClient: async () => ({
     from: (table: string) => {
+      if (table === "prep_mistakes") {
+        const filters: Array<(row: Record<string, any>) => boolean> = [];
+        const chain: Record<string, unknown> = {};
+        chain.select = () => chain;
+        chain.eq = (col: string, value: unknown) => {
+          filters.push((row) => row[col] === value);
+          return chain;
+        };
+        chain.in = (col: string, values: unknown[]) => {
+          filters.push((row) => values.includes(row[col]));
+          return chain;
+        };
+        chain.update = (values: Record<string, unknown>) => ({
+          eq: (col: string, value: unknown) => {
+            if (supabaseState.mistakeError) {
+              return Promise.resolve({ error: supabaseState.mistakeError });
+            }
+            supabaseState.prepMistakes
+              .filter((row) => filters.every((f) => f(row)) && row[col] === value)
+              .forEach((row) => Object.assign(row, values));
+            return Promise.resolve({ error: null });
+          },
+        });
+        chain.insert = (payload: Record<string, unknown>) => {
+          if (supabaseState.mistakeError) {
+            return Promise.resolve({ error: supabaseState.mistakeError });
+          }
+          // Column defaults from 071, so tests read the stored shape.
+          supabaseState.prepMistakes.push({
+            id: `mistake-${supabaseState.prepMistakes.length + 1}`,
+            root_cause: "unclassified",
+            status: "active",
+            review_streak: 0,
+            custom_snapshot: null,
+            ...payload,
+          });
+          return Promise.resolve({ error: null });
+        };
+        chain.then = (resolve: (v: unknown) => unknown) =>
+          Promise.resolve({
+            data: supabaseState.prepMistakes.filter((row) => filters.every((f) => f(row))),
+            error: supabaseState.mistakeError,
+          }).then(resolve);
+        return chain;
+      }
       const chain: Record<string, unknown> = {};
       chain.insert = (payload: Record<string, unknown>) => {
         if (table === "reading_quiz_attempts") {
@@ -138,6 +193,10 @@ beforeEach(() => {
   supabaseState.serviceInsertError = null;
   supabaseState.parentRow = null;
   supabaseState.childRows = {};
+  supabaseState.passageProfile = null;
+  supabaseState.prepEnabled = true;
+  supabaseState.prepMistakes.length = 0;
+  supabaseState.mistakeError = null;
 });
 
 describe("quiz submit ownership (risk: auth)", () => {
@@ -311,6 +370,199 @@ describe("quiz grading", () => {
     const body = await res.json();
     expect(body.total).toBe(0);
     expect(body.pointsEarned).toBe(0);
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+  });
+});
+
+describe("Prep Mistake Vault capture (SCEN-VAULT-03)", () => {
+  it("a wrong answer on an exam-profile passage stores one mistake per missed question", async () => {
+    supabaseState.passageProfile = "ssat_passage";
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [
+        { questionId: "q1", selectedLabel: "B" }, // wrong; key is A
+        { questionId: "q2", selectedLabel: "B" }, // correct
+      ],
+      timeSpentSeconds: 30,
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.prepMistakes).toEqual({ status: "captured", count: 1 });
+    expect(supabaseState.prepMistakes).toHaveLength(1);
+    expect(supabaseState.prepMistakes[0]).toMatchObject({
+      child_id: "child-A",
+      domain: "reading",
+      item_ref_id: "q1",
+      source: "auto_drill",
+      root_cause: "unclassified",
+      status: "active",
+      review_streak: 0,
+    });
+  });
+
+  it("a forged question id on an exam passage never mints a vault entry", async () => {
+    supabaseState.passageProfile = "toefl_passage";
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "not-a-real-question", selectedLabel: "A" }],
+    });
+
+    expect(res.status).toBe(200);
+    // Graded incorrect for scoring, but it references no real question.
+    expect((await res.json()).prepMistakes).toBeUndefined();
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+  });
+
+  it("correct answers on an exam-profile passage capture nothing", async () => {
+    supabaseState.passageProfile = "toefl_passage";
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [
+        { questionId: "q1", selectedLabel: "A" },
+        { questionId: "q2", selectedLabel: "B" },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).prepMistakes).toBeUndefined();
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+  });
+
+  it("a general_ib article never captures mistakes, wrong answers included", async () => {
+    supabaseState.passageProfile = "general_ib";
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).prepMistakes).toBeUndefined();
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+  });
+
+  it("an article without a stored profile reads as general_ib and captures nothing", async () => {
+    // passageProfile stays null, like a pre-migration row before the default applies.
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+  });
+
+  it("a child with Prep disabled captures nothing on an exam passage", async () => {
+    supabaseState.passageProfile = "ssat_passage";
+    supabaseState.prepEnabled = false;
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    // design.md: no Prep query or entry may run for a prep_enabled = false child.
+    expect((await res.json()).prepMistakes).toBeUndefined();
+    expect(supabaseState.prepMistakes).toHaveLength(0);
+    // The quiz attempt itself is unaffected.
+    expect(supabaseState.insertedAttempts).toHaveLength(1);
+  });
+
+  it("a parent submission never mutates the Mistake Vault, even for a wrong exam answer", async () => {
+    supabaseState.userId = "parent-1";
+    supabaseState.parentRow = { id: "parent-1" };
+    supabaseState.childRows = { "child-A": { id: "child-A", parent_id: "parent-1", prep_enabled: true } };
+    supabaseState.passageProfile = "ssat_passage";
+    supabaseState.prepMistakes.push({
+      id: "mistake-existing",
+      child_id: "child-A",
+      domain: "reading",
+      item_ref_id: "q1",
+      root_cause: "unclassified",
+      status: "mastered",
+      review_streak: 3,
+      next_review_at: "2027-01-01T00:00:00.000Z",
+      source: "auto_drill",
+      custom_snapshot: null,
+    });
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    // The attempt is stored through the trusted client as before, but review
+    // state is parent-proof (SCEN-SESS-19 / PREP1-1): no capture ran.
+    expect(supabaseState.serviceInsertedAttempts).toHaveLength(1);
+    expect((await res.json()).prepMistakes).toBeUndefined();
+    expect(supabaseState.prepMistakes[0]).toMatchObject({
+      id: "mistake-existing",
+      status: "mastered",
+      review_streak: 3,
+      next_review_at: "2027-01-01T00:00:00.000Z",
+    });
+  });
+
+  it("a repeat miss re-opens a mastered entry and keeps its root cause", async () => {
+    supabaseState.passageProfile = "ssat_passage";
+    supabaseState.prepMistakes.push({
+      id: "mistake-existing",
+      child_id: "child-A",
+      domain: "reading",
+      item_ref_id: "q1",
+      root_cause: "careless",
+      status: "mastered",
+      review_streak: 3,
+      next_review_at: "2026-01-01T00:00:00.000Z",
+      source: "auto_drill",
+      custom_snapshot: null,
+    });
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    expect(supabaseState.prepMistakes).toHaveLength(1);
+    const entry = supabaseState.prepMistakes[0];
+    expect(entry.id).toBe("mistake-existing");
+    expect(entry.root_cause).toBe("careless");
+    expect(entry.status).toBe("active");
+    expect(entry.review_streak).toBe(0);
+    expect(Date.parse(entry.next_review_at)).toBeGreaterThan(Date.parse("2026-01-01T00:00:00.000Z"));
+  });
+
+  it("a capture failure is surfaced in the response and never fails the stored attempt", async () => {
+    supabaseState.passageProfile = "ssat_passage";
+    supabaseState.mistakeError = { message: "prep_mistakes unavailable" };
+
+    const res = await post({
+      childId: "child-A",
+      articleId: "art-1",
+      answers: [{ questionId: "q1", selectedLabel: "B" }],
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.score).toBe(0);
+    expect(body.prepMistakes.status).toBe("failed");
+    expect(body.prepMistakes.reason).toContain("prep_mistakes unavailable");
+    // The quiz attempt itself was stored before capture ran.
     expect(supabaseState.insertedAttempts).toHaveLength(1);
   });
 });
