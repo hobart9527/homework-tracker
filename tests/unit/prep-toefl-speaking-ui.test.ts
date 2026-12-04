@@ -286,6 +286,9 @@ async function advance(ms: number) {
 
 async function recordResponse() {
   fireEvent.click(screen.getByTestId("toefl-speaking-start"));
+  await waitFor(() =>
+    expect(screen.getByTestId("toefl-speaking-prep-timer")).toBeInTheDocument()
+  );
   await advance(1200);
   await waitFor(() =>
     expect(screen.getByTestId("toefl-speaking-record")).not.toBeDisabled()
@@ -368,7 +371,9 @@ describe("SCEN-SPK-20: task flow, preparation and recording", () => {
 
     expect(screen.queryByTestId("toefl-speaking-prep-timer")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("toefl-speaking-start"));
-    expect(screen.getByTestId("toefl-speaking-prep-timer").textContent).toContain("00:01");
+    await waitFor(() =>
+      expect(screen.getByTestId("toefl-speaking-prep-timer").textContent).toContain("00:01")
+    );
 
     const record = screen.getByTestId("toefl-speaking-record") as HTMLButtonElement;
     expect(record).toBeDisabled();
