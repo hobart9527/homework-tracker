@@ -80,3 +80,15 @@ R0: human-accept(@a7bb1ffff0b106ff951a9236a72019a0f4f53f5d)
 - Contract amendment `PREP6-1` (committed at `0f2055a`): Phase 1 returns WPM explicitly unavailable (`reading_duration_not_recorded`) because no stored reading duration exists; reading accuracy is scoped to exam passages with unclassified rows reported; vocabulary mastery is `intervalDays >= 21` with a lower-bound history curve. This is recorded for CP-2 acceptance.
 - Fixes on `363095e`: E2E creates a dedicated child per run, aborts on a name collision, and deletes only records the run created (child/parent ids, seeded record ids, captured CSV mistake ids); `nickname` removed.
 - Final re-review: `CODE REVIEW: PASS` on `363095e63e1e0a16dc0817722bf92260156878a3`; 63 tests pass, `tsc --noEmit` clean, `worker-check` PASS, Playwright discovers 20 cases. Browser execution remains `UNVERIFIABLE` without `.env.local` and a dev server.
+
+## FINAL
+
+- Independent audit (anchasi `11b0794d-2a82-4460-b84e-eef152549ade`) at `d51f08b`: `FINAL: BLOCKED` with 3 findings.
+  1. P1 — `071_prep_studio_core_tables.sql` granted table-wide `SELECT` on `prep_verbal_items` to `authenticated`, exposing `correct_answer`/`explanation` to children.
+  2. P1 — `/api/prep/sessions/complete` and `/api/prep/parent-insights` authorized service-role work from `getSession()` identity (cookie-tamperable).
+  3. P2 — exam-passage wrong answers in `/api/reading/quiz/submit` never reached the Mistake Vault (SCEN-VAULT-03).
+- Fix commit `01fb79b` (`fix(prep): close final audit findings`): column-level grants excluding answer keys; `getUser()` on both privileged routes; exam-only `captureReadingMistakes` with idempotent upsert and surfaced failures. Static and gated tests added for each.
+- Delta re-review (`11b0794d`) at `01fb79b`: `FINAL: BLOCKED` with 1 residual P2 — `/api/reading/quiz/submit` still derived identity from `getSession()` and reached `createServiceRoleClient()` without `getUser()`; the reviewer's probe returned 200 with failed verification. Findings 1 and 3 confirmed closed; finding 2 closed on two of three sites.
+- Fix commit `9e0ef49` (`fix(prep): verify quiz submit identity with getUser`): verified `getUser()` gate before grading/ownership/service-role work; all ownership checks use the verified id; regression tests cover a tampered session cookie (401, zero service-role access, zero mistakes) and a verified self-submit. `risk-scan` clean.
+- Acceptance re-executed at `9e0ef49`: 92/92 rows PASS (`/tmp/prep-acceptance-final3.json`).
+- Approved Supabase/Postgres execution and real-browser E2E remain `UNVERIFIABLE`; PGlite gated run is supplemental (`37 passed | 1 skipped`, pre-existing `050` bootstrap DEGRADED).
