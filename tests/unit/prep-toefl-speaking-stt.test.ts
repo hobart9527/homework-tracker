@@ -133,6 +133,32 @@ describe("transcribeAudio", () => {
     expect(result).toEqual({ status: "transcription_failed", reason: "stt_timeout" });
   });
 
+  it("SCEN-SPK-12: a timeout also covers a stalled response body", async () => {
+    const fetchImpl = vi.fn(
+      (_url: string, init: RequestInit) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise<unknown>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                const error = new Error("aborted");
+                error.name = "AbortError";
+                reject(error);
+              });
+            }),
+        } as unknown as Response)
+    );
+    const result = await transcribeAudio({
+      audioBytes: AUDIO,
+      contentType: "audio/webm",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      env: ENV,
+      timeoutMs: 5,
+    });
+    expect(result).toEqual({ status: "transcription_failed", reason: "stt_timeout" });
+  });
+
   it("uses a 30 second default timeout", () => {
     expect(DEFAULT_STT_TIMEOUT_MS).toBe(30_000);
   });

@@ -108,9 +108,11 @@ export async function transcribeAudio(
     input.timeoutMs ?? DEFAULT_STT_TIMEOUT_MS
   );
 
-  let response: Response;
+  // The abort timer must cover the response body as well as the headers: a
+  // provider that sends headers and then stalls must still become
+  // `transcription_failed`/`stt_timeout` instead of hanging the request.
   try {
-    response = await fetchImpl(sttEndpoint(sttRegion(env)), {
+    const response = await fetchImpl(sttEndpoint(sttRegion(env)), {
       method: "POST",
       headers: {
         "Ocp-Apim-Subscription-Key": key,
@@ -120,6 +122,30 @@ export async function transcribeAudio(
       body: input.audioBytes as unknown as BodyInit,
       signal: controller.signal,
     });
+
+    if (!response.ok) {
+      return { status: "transcription_failed", reason: "stt_error" };
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      const aborted =
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError");
+      return {
+        status: "transcription_failed",
+        reason: aborted ? "stt_timeout" : "invalid_stt_output",
+      };
+    }
+
+    const transcript = transcriptFrom(payload);
+    if (transcript === null) {
+      return { status: "transcription_failed", reason: "invalid_stt_output" };
+    }
+
+    return { status: "ok", transcript };
   } catch (error) {
     const aborted =
       controller.signal.aborted ||
@@ -131,22 +157,4 @@ export async function transcribeAudio(
   } finally {
     clearTimeout(timeout);
   }
-
-  if (!response.ok) {
-    return { status: "transcription_failed", reason: "stt_error" };
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    return { status: "transcription_failed", reason: "invalid_stt_output" };
-  }
-
-  const transcript = transcriptFrom(payload);
-  if (transcript === null) {
-    return { status: "transcription_failed", reason: "invalid_stt_output" };
-  }
-
-  return { status: "ok", transcript };
 }
