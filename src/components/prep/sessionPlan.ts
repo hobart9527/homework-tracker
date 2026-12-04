@@ -21,6 +21,7 @@ const MIX_KINDS: readonly DailyMixKind[] = [
   "verbal",
   "reading",
   "quantitative",
+  "listening",
 ];
 
 export type PrepSessionPlan = {
@@ -131,6 +132,32 @@ export function buildQuantitativeQueue(
   for (const entry of fitToBudget(plan.items, plan.budgetMinutes)) {
     if (entry.kind === "quantitative") {
       if (!queue.itemIds.includes(entry.refId)) queue.itemIds.push(entry.refId);
+    } else if (entry.kind === "mistake_redrill") {
+      if (!queue.mistakeIds.includes(entry.refId)) queue.mistakeIds.push(entry.refId);
+    }
+  }
+  return queue;
+}
+
+export type ListeningQueue = {
+  lectureIds: string[];
+  mistakeIds: string[];
+};
+
+/**
+ * The listening drill's scheduled refs. `listening` entries are lecture ids;
+ * `mistake_redrill` entries are mistake ids the server resolves to their
+ * listening question's lecture. Mistakes keep their plan position, targeted
+ * drills keep theirs, and each list is deduplicated.
+ */
+export function buildListeningQueue(
+  plan: PrepSessionPlan | null
+): ListeningQueue {
+  if (!plan) return { lectureIds: [], mistakeIds: [] };
+  const queue: ListeningQueue = { lectureIds: [], mistakeIds: [] };
+  for (const entry of fitToBudget(plan.items, plan.budgetMinutes)) {
+    if (entry.kind === "listening") {
+      if (!queue.lectureIds.includes(entry.refId)) queue.lectureIds.push(entry.refId);
     } else if (entry.kind === "mistake_redrill") {
       if (!queue.mistakeIds.includes(entry.refId)) queue.mistakeIds.push(entry.refId);
     }

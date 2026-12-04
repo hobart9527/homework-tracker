@@ -36,6 +36,7 @@ export default function PrepHomeClient() {
   const [weekendMix, setWeekendMix] = useState<DailyMixResponse | null>(null);
   const [weekendMinutes, setWeekendMinutes] = useState<number | null>(null);
   const [ssatEnabled, setSsatEnabled] = useState(false);
+  const [toeflEnabled, setToeflEnabled] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +69,7 @@ export default function PrepHomeClient() {
         setWeekendMinutes(child.prep_weekend_minutes ?? null);
         const childTracks = Array.isArray(child.prep_tracks) ? child.prep_tracks : [];
         setSsatEnabled(childTracks.includes("ssat"));
+        setToeflEnabled(childTracks.includes("toefl"));
         const childId = encodeURIComponent(child.id);
 
         const weekdayResponse = await fetch(
@@ -107,13 +109,13 @@ export default function PrepHomeClient() {
   const hasWeekendBlock = weekendMinutes != null;
   const mixLaunch = decideLaunch(mix, "daily_mix");
   const weekendLaunch = decideLaunch(weekendMix, "section_block");
-  const quantitativePlanItems = mix
+  const planItems = mix
     ? fitToBudget(mix.items, mix.budgetMinutes)
     : [];
   // A plan reaches the quantitative drill when the mix has quantitative
   // content: a targeted quantitative drill or a due mistake (the server names
   // the mistake's domain only when it resolves it).
-  const hasQuantitativePlan = quantitativePlanItems.some(
+  const hasQuantitativePlan = planItems.some(
     (item) => item.kind === "quantitative" || item.kind === "mistake_redrill"
   );
   const onQuantitativeLaunch = () => {
@@ -121,7 +123,19 @@ export default function PrepHomeClient() {
     writePlan({
       mode: mix.mode,
       budgetMinutes: mix.budgetMinutes,
-      items: quantitativePlanItems,
+      items: planItems,
+    });
+  };
+
+  const hasListeningPlan = planItems.some(
+    (item) => item.kind === "listening" || item.kind === "mistake_redrill"
+  );
+  const onListeningLaunch = () => {
+    if (!mix || !hasListeningPlan) return;
+    writePlan({
+      mode: mix.mode,
+      budgetMinutes: mix.budgetMinutes,
+      items: planItems,
     });
   };
 
@@ -248,6 +262,29 @@ export default function PrepHomeClient() {
             className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
           >
             {t("prep.quantitative.start")}
+          </Link>
+        </section>
+      )}
+
+      {!loading && !error && toeflEnabled && (
+        <section
+          aria-label={t("prep.listening.title")}
+          className="bg-white rounded-2xl border border-ink-200 p-5 shadow-sm"
+        >
+          <h2 className="font-semibold text-forest-800">
+            {t("prep.listening.title")}
+          </h2>
+          <p className="text-sm text-ink-500 mt-1">
+            {t("prep.listening.subtitle")}
+          </p>
+          <Link
+            href="/prep/listening"
+            data-testid="listening-launch"
+            data-plan={hasListeningPlan ? "true" : "false"}
+            onClick={onListeningLaunch}
+            className="mt-4 flex items-center justify-center rounded-xl border border-forest-300 text-forest-700 font-semibold min-h-[44px] px-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-600"
+          >
+            {t("prep.listening.start")}
           </Link>
         </section>
       )}

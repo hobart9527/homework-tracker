@@ -492,7 +492,8 @@
         "mistake_redrill": "错题重练",
         "verbal": "语文练习",
         "reading": "阅读练习",
-        "quantitative": "数学练习"
+        "quantitative": "数学练习",
+        "listening": "听力练习"
       },
       "backHome": "返回",
       "unsupportedKind": "这次混练里没有可以启动的练习：{kinds}暂不支持，请换一个项目再试。",
@@ -552,6 +553,30 @@
         "data_probability": "数据与概率",
         "word_problem": "应用题"
       }
+    },
+    "listening": {
+      "title": "TOEFL 听力",
+      "subtitle": "学术讲座听力练习，答题时不显示原文。",
+      "start": "开始听力练习",
+      "instructions": "先听讲座录音，最多可以播放两次。",
+      "play": "播放录音（剩余 {left} 次）",
+      "playLimit": "播放次数已用完",
+      "playsLeft": "剩余播放次数：{count}",
+      "startQuestions": "开始答题",
+      "meta": "{topic} · 约 {minutes} 分钟 · 第 {position}/{total} 篇",
+      "skip": "跳过此题",
+      "skipped": "已跳过",
+      "submit": "提交答案",
+      "nextLecture": "下一篇讲座",
+      "accuracy": "正确率：{percent}%",
+      "netScore": "净得分：{net}（答对 {correct}，答错 {incorrect}，跳过 {skipped}）",
+      "explanation": "解析",
+      "unavailable": "这篇讲座的音频暂时不可用，无法播放，也不会记录答案。",
+      "continue": "继续",
+      "loadError": "听力练习加载失败，请稍后重试。",
+      "empty": "暂时没有可练习的听力讲座。",
+      "sessionError": "听力练习提交失败，请重试。",
+      "backHome": "返回"
     },
     "vault": {
       "title": "错题本",

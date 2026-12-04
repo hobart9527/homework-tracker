@@ -34,6 +34,18 @@ Migration 075 extends the two domain CHECK constraints with `listening` and adds
 
 `assembleDailyMix` gains `listening` candidates for `toefl` children only; `/prep/listening` plays the lecture with a two-play limit, hides the transcript until results, and then shows per-question explanations. No predicted TOEFL score.
 
+## Frozen TypeScript contract (v3)
+
+Supersedes the Quantitative Studio frozen block: `PrepDomain` gains `listening`. Everything else is unchanged, so session payloads stay compatible.
+
+```ts
+type PrepDomain = "verbal_synonym" | "verbal_analogy" | "reading" | "quantitative" | "listening";
+type PrepActionState = "answered" | "skipped" | "flagged_guess";
+type SrsState = { schemaVersion: 1; revision: number; intervalDays: number; ease: number; reps: number; lapses: number; dueAt: string; lastReviewedAt: string | null };
+type CompletePrepSessionInput = { sessionId: string; childId: string; durationSeconds: number; answers: Array<{ itemRefId: string; domain: PrepDomain; selectedAnswer: string | null; actionState: PrepActionState; timeSpentMs: number }>; vocabUpdates: Array<{ cardId: string; expectedRevision: number; nextState: SrsState }> };
+type CompletePrepSessionResult = { status: "completed" | "already_completed"; sessionId: string; rawScore: number; netScore: number; correct: number; incorrect: number; skipped: number; attempts: number; vocabApplied: number; items: Array<{ itemRefId: string; domain: PrepDomain; isCorrect: boolean; actionState: PrepActionState; explanation: string | null }> };
+```
+
 ## Risks
 
 - Real Azure synthesis cannot run in tests; request shape and failure paths are unit-tested with mocked `fetch`, and the live call is recorded `UNVERIFIABLE`.

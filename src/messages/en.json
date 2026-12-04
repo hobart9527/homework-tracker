@@ -492,7 +492,8 @@
         "mistake_redrill": "Mistake re-drill",
         "verbal": "Verbal drill",
         "reading": "Reading drill",
-        "quantitative": "Quantitative drill"
+        "quantitative": "Quantitative drill",
+        "listening": "Listening drill"
       },
       "backHome": "Back",
       "unsupportedKind": "Nothing in this mix can start yet: {kinds} isn't supported here. Try another item.",
@@ -552,6 +553,30 @@
         "data_probability": "Data & probability",
         "word_problem": "Word problem"
       }
+    },
+    "listening": {
+      "title": "TOEFL Listening",
+      "subtitle": "Academic lecture audio with no transcript while you answer.",
+      "start": "Start listening drill",
+      "instructions": "Listen to the lecture. You may play it at most two times.",
+      "play": "Play lecture ({left} plays left)",
+      "playLimit": "No plays left",
+      "playsLeft": "Plays remaining: {count}",
+      "startQuestions": "Answer questions",
+      "meta": "{topic} · about {minutes} min · lecture {position}/{total}",
+      "skip": "Skip question",
+      "skipped": "Skipped",
+      "submit": "Submit answers",
+      "nextLecture": "Next lecture",
+      "accuracy": "Accuracy: {percent}%",
+      "netScore": "Net score: {net} ({correct} correct, {incorrect} incorrect, {skipped} skipped)",
+      "explanation": "Explanation",
+      "unavailable": "Audio is unavailable for this lecture, so it cannot be played. No answers were recorded.",
+      "continue": "Continue",
+      "loadError": "Could not load the listening drill. Please try again.",
+      "empty": "No listening lectures are available right now.",
+      "sessionError": "Could not submit the listening drill. Please try again.",
+      "backHome": "Back"
     },
     "vault": {
       "title": "Mistake Vault",
