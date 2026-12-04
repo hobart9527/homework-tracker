@@ -18,7 +18,8 @@ The brief's `t2-vocab-verbal-mistake-apis` packet is split into PREP-2 (`t2a`) a
 
 ## 2. t2a-prep-vocab-verbal-apis (Prep Backend A)
 
-- [ ] PREP-2: t2a-prep-vocab-verbal-apis — English dictionary, SRS vocab, activation config, verbal scoring, daily mix
+- [x] PREP-2: t2a-prep-vocab-verbal-apis — English dictionary, SRS vocab, activation config, verbal scoring, daily mix
+  - Done: source=704e890 review=worker
   - Depends on: PREP-1
   - Reads: src/lib/prep/contracts.ts
   - Write scope: src/lib/prep/activation.ts, src/lib/prep/dictionary.ts, src/lib/prep/srs.ts, src/lib/prep/scoring.ts, src/lib/prep/daily-mix.ts, src/app/api/reading/dictionary/route.ts, src/app/api/prep/settings/route.ts, src/app/api/prep/vocab/route.ts, src/app/api/prep/daily-mix/route.ts, src/app/api/prep/verbal/route.ts, tests/unit/prep-activation.test.ts, tests/unit/prep-vocabulary.test.ts, tests/unit/prep-verbal-scoring.test.ts, tests/unit/prep-daily-mix.test.ts, tests/unit/dictionary-route.test.ts
