@@ -117,7 +117,7 @@ export async function transcribeAudio(
         "content-type": input.contentType,
         accept: "application/json",
       },
-      body: input.audioBytes,
+      body: input.audioBytes as unknown as BodyInit,
       signal: controller.signal,
     });
   } catch (error) {
