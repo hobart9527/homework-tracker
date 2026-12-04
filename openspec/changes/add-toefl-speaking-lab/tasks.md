@@ -6,7 +6,7 @@
 
 ## 1. Schema, RLS and seeded prompts
 
-- [ ] 1.1 T-01 Create migration 078 and prove the speaking privacy model
+- [x] 1.1 T-01 Create migration 078 and prove the speaking privacy model
   - Depends on: none
   - Write scope: supabase/migrations/078_toefl_speaking.sql, tests/unit/prep-toefl-speaking-rls.test.ts, tests/integration/prep-rls.test.ts
   - Entry: `supabase` migration applied on the PGlite probe database
@@ -15,7 +15,7 @@
 
 ## 2. STT client, shared rubric provider and audio upload
 
-- [ ] 2.1 T-02 Add the Azure STT client, speaking grader and lecture upload path
+- [x] 2.1 T-02 Add the Azure STT client, speaking grader and lecture upload path
   - Depends on: T-01
   - Write scope: src/lib/speech/stt-azure-client.ts, src/lib/prep/toefl-speaking/grader.ts, src/lib/reading/audio-uploader.ts, tests/unit/prep-toefl-speaking-grader.test.ts, tests/unit/prep-toefl-speaking-stt.test.ts
   - Entry: `npx vitest run tests/unit/prep-toefl-speaking-grader.test.ts tests/unit/prep-toefl-speaking-stt.test.ts`
@@ -24,7 +24,7 @@
 
 ## 3. Routes: list, prepare and multipart submit
 
-- [ ] 3.1 T-03 Add speaking access, contracts, list/prepare/submit routes
+- [x] 3.1 T-03 Add speaking access, contracts, list/prepare/submit routes
   - Depends on: T-02
   - Write scope: src/lib/prep/toefl-speaking/contracts.ts, src/lib/prep/toefl-speaking/access.ts, src/app/api/prep/toefl-speaking/route.ts, src/app/api/prep/toefl-speaking/prepare/route.ts, src/app/api/prep/toefl-speaking/submit/route.ts, tests/unit/prep-toefl-speaking-route.test.ts, tests/unit/prep-toefl-speaking-prepare-route.test.ts
   - Entry: `GET/POST /api/prep/toefl-speaking*` route handlers
@@ -33,7 +33,7 @@
 
 ## 4. Child drill and parent insight
 
-- [ ] 4.1 T-04 Build the speaking drill UI and parent group
+- [x] 4.1 T-04 Build the speaking drill UI and parent group
   - Depends on: T-03
   - Write scope: src/app/[locale]/(prep)/prep/toefl-speaking/page.tsx, src/components/prep/PrepToeflSpeakingDrill.tsx, src/components/prep/PrepHomeClient.tsx, src/components/parent/PrepInsightsPanel.tsx, src/components/parent/prepParentClient.ts, src/app/api/prep/parent-insights/route.ts, src/messages/en.json, src/messages/zh.json, tests/unit/prep-toefl-speaking-ui.test.ts, tests/unit/prep-parent-insights-speaking.test.ts, tests/unit/prep-parent-insights.test.tsx
   - Entry: `/prep/toefl-speaking` in the Prep shell
@@ -42,7 +42,7 @@
 
 ## 5. Gated RLS probe and closeout
 
-- [ ] 5.1 T-05 Run the gated RLS probe and record verification
+- [x] 5.1 T-05 Run the gated RLS probe and record verification
   - Depends on: T-04
   - Write scope: tests/integration/prep-rls.test.ts, openspec/changes/add-toefl-speaking-lab/tasks.md
   - Entry: `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54329/postgres npx vitest run tests/integration/prep-rls.test.ts`

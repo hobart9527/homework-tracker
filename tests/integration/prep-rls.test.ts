@@ -146,6 +146,24 @@ gated("Prep RLS database probes", () => {
     overall: 3,
   };
 
+  // 078 seeds two independent and two integrated prompts; probes add one
+  // draft integrated prompt and one submission per household.
+  const SPEAK_PROMPTS = [
+    "0c000000-0000-4000-8000-000000000001",
+    "0c000000-0000-4000-8000-000000000002",
+    "0c000000-0000-4000-8000-000000000003",
+    "0c000000-0000-4000-8000-000000000004",
+  ];
+  const SPEAK_DRAFT_PROMPT = "0c000000-0000-4000-8000-0000000000ff";
+  const SPEAK_A1 = id("000000000121");
+  const SPEAK_B1 = id("000000000122");
+  const SPEAK_RUBRIC = {
+    delivery: 3,
+    language_use: 4,
+    topic_development: 2,
+    overall: 3,
+  };
+
   const MISTAKE_A1 = id("0000000000f1");
   const MISTAKE_B1 = id("0000000000f2");
   const MASTERED_ID = id("0000000000f3");
@@ -158,6 +176,7 @@ gated("Prep RLS database probes", () => {
     "075_toefl_listening_lab.sql",
     "076_ssat_writing.sql",
     "077_toefl_writing.sql",
+    "078_toefl_speaking.sql",
   ];
   const migrationsDir = resolve(process.cwd(), "supabase/migrations");
 
@@ -557,6 +576,33 @@ gated("Prep RLS database probes", () => {
         [TOEFL_B1, CHILD_B1, TOEFL_PROMPTS[2]]
       );
 
+      // 078 TOEFL speaking fixtures: one draft integrated prompt whose lecture
+      // script must stay unreadable, and one submission per household. The
+      // graded row has a transcript; the failed row has neither transcript nor
+      // grading columns.
+      await sql(
+        "INSERT INTO public.prep_toefl_speaking_prompts " +
+          "(id, slug, task_type, title, prompt, reading_passage, lecture_script, " +
+          "preparation_seconds, response_seconds, status, audio_status) " +
+          "VALUES ($1::uuid, 'probe-speaking-draft', 'integrated', 'Draft probe', 'Draft only.', " +
+          "'Probe speaking reading passage.', 'Probe speaking secret lecture script.', 20, 60, 'draft', 'draft') " +
+          "ON CONFLICT DO NOTHING",
+        [SPEAK_DRAFT_PROMPT]
+      );
+      await sql(
+        "INSERT INTO public.prep_toefl_speaking_submissions " +
+          "(id, child_id, prompt_id, task_type, transcript, duration_seconds, status, rubric, feedback, graded_at) " +
+          "VALUES ($1::uuid, $2::uuid, $3::uuid, 'integrated', 'Probe speaking transcript A1', 60, 'graded', $4::jsonb, " +
+          "\'{\"strengths\": [\"clear\"], \"improvements\": [\"detail\"], \"model_response\": \"A model answer.\"}\'::jsonb, now())",
+        [SPEAK_A1, CHILD_A1, SPEAK_PROMPTS[2], JSON.stringify(SPEAK_RUBRIC)]
+      );
+      await sql(
+        "INSERT INTO public.prep_toefl_speaking_submissions " +
+          "(id, child_id, prompt_id, task_type, transcript, duration_seconds, status) " +
+          "VALUES ($1::uuid, $2::uuid, $3::uuid, 'independent', NULL, 30, 'transcription_failed')",
+        [SPEAK_B1, CHILD_B1, SPEAK_PROMPTS[0]]
+      );
+
       for (const [mistake, child] of [[MISTAKE_A1, CHILD_A1], [MISTAKE_B1, CHILD_B1]] as const) {
         await sql(
           "INSERT INTO public.prep_mistakes (id, child_id, domain, item_ref_id) VALUES ($1::uuid, $2::uuid, 'reading', $3::uuid)",
@@ -582,6 +628,8 @@ gated("Prep RLS database probes", () => {
         await sql("DELETE FROM public.prep_writing_prompts WHERE id = $1::uuid", [WRITE_DRAFT_PROMPT]);
         await sql("DELETE FROM public.prep_toefl_writing_submissions WHERE id = ANY($1::uuid[])", [[TOEFL_A1, TOEFL_B1]]);
         await sql("DELETE FROM public.prep_toefl_writing_prompts WHERE id = $1::uuid", [TOEFL_DRAFT_PROMPT]);
+        await sql("DELETE FROM public.prep_toefl_speaking_submissions WHERE id = ANY($1::uuid[])", [[SPEAK_A1, SPEAK_B1]]);
+        await sql("DELETE FROM public.prep_toefl_speaking_prompts WHERE id = $1::uuid", [SPEAK_DRAFT_PROMPT]);
         await sql("DELETE FROM public.reading_articles WHERE id = ANY($1::uuid[])", [[ARTICLE, DRAFT_ARTICLE]]);
         await sql("DELETE FROM auth.users WHERE id = ANY($1::uuid[])", [[PARENT_A, PARENT_B]]);
       });
@@ -2251,6 +2299,152 @@ gated("Prep RLS database probes", () => {
     // The database refuses a graded shape without a rubric.
     const shape = await withPrincipal("service", (_sql, probe) =>
       probe("UPDATE public.prep_toefl_writing_submissions SET rubric = NULL WHERE id = $1::uuid", [TOEFL_B1])
+    );
+    expect(shape.error?.code).toBe("23514");
+  });
+
+  // ---------------------------------------------------------------------
+  // TOEFL speaking catalog and privacy (SCEN-SPK-01, 02, 03)
+  // ---------------------------------------------------------------------
+
+  it("SCEN-SPK-01: authenticated callers see only published TOEFL speaking prompts and never the lecture script", async () => {
+    for (const reader of ["childA1", "parentA"] as const) {
+      const shown = await withPrincipal(reader, (sql) =>
+        sql(
+          "SELECT id, slug, task_type, title, prompt, reading_passage, " +
+            "preparation_seconds, response_seconds, status, audio_status " +
+            "FROM public.prep_toefl_speaking_prompts ORDER BY id"
+        )
+      );
+      expect(sorted(shown.rows)).toEqual([...SPEAK_PROMPTS].sort());
+      expect(shown.rows.every((row) => row.status === "published")).toBe(true);
+      expect(shown.rows.some((row) => "lecture_script" in row)).toBe(false);
+    }
+
+    // The draft prompt exists but is invisible under RLS.
+    const draft = await withPrincipal("childA1", (sql) =>
+      sql("SELECT id FROM public.prep_toefl_speaking_prompts WHERE id = $1::uuid", [SPEAK_DRAFT_PROMPT])
+    );
+    expect(draft.rows).toEqual([]);
+
+    // The lecture script is not granted to any client role.
+    const script = await withPrincipal("childA1", (_sql, probe) =>
+      probe("SELECT lecture_script FROM public.prep_toefl_speaking_prompts")
+    );
+    expect(script.error?.code).toBe("42501");
+
+    const service = await withPrincipal("service", (sql) =>
+      sql("SELECT count(*)::int AS count FROM public.prep_toefl_speaking_prompts")
+    );
+    expect(service.rows[0].count).toBeGreaterThanOrEqual(5);
+
+    const anon = await withPrincipal("anon", (_sql, probe) =>
+      probe("SELECT id FROM public.prep_toefl_speaking_prompts")
+    );
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-SPK-02: TOEFL speaking submissions are visible only to the child and their parent", async () => {
+    for (const [reader, expected] of [
+      ["childA1", [SPEAK_A1]],
+      ["parentA", [SPEAK_A1]],
+      ["childB1", [SPEAK_B1]],
+      ["parentB", [SPEAK_B1]],
+    ] as const) {
+      const visible = await withPrincipal(reader, (sql) =>
+        sql("SELECT id, child_id, transcript FROM public.prep_toefl_speaking_submissions ORDER BY id")
+      );
+      expect(sorted(visible.rows), reader).toEqual(expected);
+    }
+
+    // Control: both rows exist and the service role sees them.
+    const service = await withPrincipal("service", (sql) =>
+      sql("SELECT id FROM public.prep_toefl_speaking_submissions WHERE id = ANY($1::uuid[])", [
+        [SPEAK_A1, SPEAK_B1],
+      ])
+    );
+    expect(sorted(service.rows)).toEqual([SPEAK_A1, SPEAK_B1].sort());
+
+    const anon = await withPrincipal("anon", (_sql, probe) =>
+      probe("SELECT id FROM public.prep_toefl_speaking_submissions")
+    );
+    expect(anon.error?.code).toBe("42501");
+  });
+
+  it("SCEN-SPK-03: clients cannot insert, update or delete TOEFL speaking submissions", async () => {
+    // No INSERT, UPDATE or DELETE grant exists at all.
+    for (const statement of [
+      "UPDATE public.prep_toefl_speaking_submissions SET status = 'graded', rubric = '{}'::jsonb WHERE id = $1::uuid",
+      "UPDATE public.prep_toefl_speaking_submissions SET transcript = 'rewritten' WHERE id = $1::uuid",
+      "DELETE FROM public.prep_toefl_speaking_submissions WHERE id = $1::uuid",
+    ]) {
+      const denied = await withPrincipal("childA1", (_sql, probe) => probe(statement, [SPEAK_A1]));
+      expect(denied.error?.code, statement).toBe("42501");
+    }
+
+    const forgedInsert = await withPrincipal("childA1", (_sql, probe) =>
+      probe(
+        "INSERT INTO public.prep_toefl_speaking_submissions " +
+          "(child_id, prompt_id, task_type, transcript, duration_seconds, status) " +
+          "VALUES ($1::uuid, $2::uuid, 'integrated', 'Forged transcript', 60, 'transcription_failed')",
+        [CHILD_A1, SPEAK_PROMPTS[2]]
+      )
+    );
+    expect(forgedInsert.error?.code).toBe("42501");
+
+    const stored = await asAdmin((sql) =>
+      sql(
+        "SELECT status, transcript, rubric FROM public.prep_toefl_speaking_submissions WHERE id = $1::uuid",
+        [SPEAK_A1]
+      )
+    );
+    expect(stored.rows[0]).toMatchObject({
+      status: "graded",
+      transcript: "Probe speaking transcript A1",
+      rubric: SPEAK_RUBRIC,
+    });
+
+    // Prompts are service-owned, including the draft prompt's secret script.
+    for (const principal of ["childA1", "parentA"] as const) {
+      const promptInsert = await withPrincipal(principal, (_sql, probe) =>
+        probe(
+          "INSERT INTO public.prep_toefl_speaking_prompts " +
+            "(slug, task_type, title, prompt, reading_passage, lecture_script, preparation_seconds, response_seconds, status, audio_status) " +
+            "VALUES ('forged-speaking', 'integrated', 'Forged', 'Forged prompt.', 'r', 's', 20, 60, 'published', 'draft')"
+        )
+      );
+      expect(promptInsert.error?.code, principal).toBe("42501");
+      const promptUpdate = await withPrincipal(principal, (_sql, probe) =>
+        probe("UPDATE public.prep_toefl_speaking_prompts SET lecture_script = 'changed'")
+      );
+      expect(promptUpdate.error?.code, principal).toBe("42501");
+    }
+
+    // The service role owns the grading write and audio preparation write.
+    const graded = await withPrincipal("service", (_sql, probe) =>
+      probe(
+        "UPDATE public.prep_toefl_speaking_submissions SET status = 'graded', rubric = $2::jsonb, " +
+          "feedback = '{\"strengths\": [], \"improvements\": [], \"model_response\": \"model\"}'::jsonb, graded_at = now() " +
+          "WHERE id = $1::uuid RETURNING status, rubric",
+        [SPEAK_B1, JSON.stringify(SPEAK_RUBRIC)]
+      )
+    );
+    expect(graded.error).toBeNull();
+    expect(graded.rows[0]).toMatchObject({ status: "graded", rubric: SPEAK_RUBRIC });
+
+    const prepared = await withPrincipal("service", (_sql, probe) =>
+      probe(
+        "UPDATE public.prep_toefl_speaking_prompts SET audio_status = 'ready', " +
+          "audio_url = 'https://example.test/speaking.mp3' WHERE id = $1::uuid RETURNING audio_status, audio_url",
+        [SPEAK_PROMPTS[2]]
+      )
+    );
+    expect(prepared.error).toBeNull();
+    expect(prepared.rows[0]).toMatchObject({ audio_status: "ready" });
+
+    // The database refuses a graded shape without a rubric.
+    const shape = await withPrincipal("service", (_sql, probe) =>
+      probe("UPDATE public.prep_toefl_speaking_submissions SET rubric = NULL WHERE id = $1::uuid", [SPEAK_B1])
     );
     expect(shape.error?.code).toBe("23514");
   });
